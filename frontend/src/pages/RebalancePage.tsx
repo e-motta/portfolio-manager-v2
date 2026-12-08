@@ -60,6 +60,8 @@ type ClassRebalanceSummary = {
   available_to_deploy: string;
   allocation_targets: AllocationTarget[];
   stocks_allocation: string;
+  unallocated: string;
+  total_allocated: string;
 };
 
 type StockSuggestionItem = {
@@ -137,7 +139,16 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
   const trackedItems = data?.items.filter((item) => item.status !== "untracked") || [];
   const untrackedItems = data?.items.filter((item) => item.status === "untracked") || [];
 
-  const totalCurrentPct = data ? asNumber(data.total_current_pct) : 0;
+  const trackedTotalPct = trackedItems.reduce((sum, item) => {
+    const pct = hasSelection && item.post_move_pct ? item.post_move_pct : item.current_pct;
+    return sum + asNumber(pct);
+  }, 0);
+  const trackedTotalValue = trackedItems.reduce((sum, item) => {
+    const value = hasSelection && item.post_move_value ? item.post_move_value : item.current_value;
+    return sum + asNumber(value);
+  }, 0);
+
+  const hasUnallocated = data && asNumber(data.unallocated) > 0;
 
   return (
     <>
@@ -220,7 +231,7 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
         </div>
       </dl>
 
-      {hasSelection && data && data.allocation_targets.length > 0 && (
+      {hasSelection && data && (data.allocation_targets.length > 0 || hasUnallocated) && (
         <section className="panel" style={{ marginBottom: "1rem" }}>
           <div className="panel-head">
             <h2>Onde colocar</h2>
@@ -251,6 +262,13 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
                       </tr>
                     );
                   })}
+                  {hasUnallocated && (
+                    <tr style={{ color: "var(--copper)" }}>
+                      <td>Não alocado</td>
+                      <td className="num">{formatBrl(data.unallocated)}</td>
+                      <td className="num">—</td>
+                    </tr>
+                  )}
                 </tbody>
                 <tfoot>
                   <tr style={{ fontWeight: 700, background: "var(--paper-2)" }}>
@@ -376,8 +394,8 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
               <tfoot>
                 <tr style={{ fontWeight: 700, background: "var(--paper-2)" }}>
                   <td>Total</td>
-                  <td className="num">{data ? formatBrl(data.total_value) : "—"}</td>
-                  <td className="num hide-on-mobile">{formatPct(totalCurrentPct)}</td>
+                  <td className="num">{formatBrl(trackedTotalValue)}</td>
+                  <td className="num hide-on-mobile">{formatPct(trackedTotalPct)}</td>
                   <td className="num hide-on-mobile">{data ? formatPct(data.total_target_pct) : "—"}</td>
                   <td className="num hide-on-mobile">—</td>
                   <td className="num">—</td>
@@ -451,6 +469,9 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
   const holdItems = data?.items.filter((item) => item.action === "hold") || [];
 
   const hasLeftover = data && asNumber(data.leftover_brl) > 0;
+  const hasRemainingGaps = data?.items.some(
+    (item) => asNumber(item.gap_usd) > asNumber(item.suggested_amount_usd)
+  ) || false;
 
   return (
     <>
@@ -529,7 +550,10 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
 
       {hasLeftover && mode === "buy_only" && (
         <p className="preview-note">
-          Sobra: <strong>{formatBrl(data?.leftover_brl)}</strong> (não cabe mais uma ação inteira)
+          Sobra: <strong>{formatBrl(data?.leftover_brl)}</strong>
+          {hasRemainingGaps
+            ? " (não cabe mais uma ação inteira)"
+            : " (todos os alvos foram atingidos)"}
         </p>
       )}
 

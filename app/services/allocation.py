@@ -344,6 +344,9 @@ def calculate_class_rebalance(
     Shows current vs target allocation for each asset class, with over/under indication.
     When funding sources are selected, computes the post-move state (after withdrawing
     from Cash/Renda Fixa) and distributes available funds to under-target classes.
+
+    Allocation is done largest-gap-first. Source classes can receive money back up to
+    their target. Any unallocated remainder is reported separately.
     """
     type_map = {at.id: at for at in asset_types}
     portfolio_values: dict[UUID, Decimal] = {}
@@ -369,10 +372,10 @@ def calculate_class_rebalance(
                     + fs.current_value
                 )
 
-    post_move_values: dict[UUID, Decimal] = {}
+    post_withdrawal_values: dict[UUID, Decimal] = {}
     for at_id, current in portfolio_values.items():
         withdrawal = withdrawals_by_type.get(at_id, Decimal("0"))
-        post_move_values[at_id] = current - withdrawal
+        post_withdrawal_values[at_id] = current - withdrawal
 
     items: list[ClassRebalanceItem] = []
     total_target_pct = Decimal("0")
@@ -393,18 +396,13 @@ def calculate_class_rebalance(
 
         target_pct = at.target_pct
 
-        post_move_value = post_move_values[at.id]
-        post_move_pct = (
-            round_decimal(post_move_value / total_value, 4)
-            if total_value > 0
-            else Decimal("0")
-        )
+        post_withdrawal_value = post_withdrawal_values[at.id]
 
         if target_pct is not None:
             total_target_pct += target_pct
             ideal_value = round_decimal(total_value * target_pct, 2)
             over_under = round_decimal(current_value - ideal_value, 2)
-            post_move_over_under = round_decimal(post_move_value - ideal_value, 2)
+            post_withdrawal_over_under = round_decimal(post_withdrawal_value - ideal_value, 2)
 
             if over_under > 0:
                 total_over += over_under
@@ -415,22 +413,14 @@ def calculate_class_rebalance(
             else:
                 status = "balanced"
 
-            if post_move_over_under > 0:
-                post_move_status = "over"
-            elif post_move_over_under < 0:
-                post_move_status = "under"
-                if at.id not in withdrawals_by_type:
-                    under_target_classes.append(
-                        (at.id, at.name, abs(post_move_over_under))
-                    )
-            else:
-                post_move_status = "balanced"
+            if post_withdrawal_over_under < 0:
+                under_target_classes.append(
+                    (at.id, at.name, abs(post_withdrawal_over_under))
+                )
         else:
             ideal_value = None
             over_under = None
             status = "untracked"
-            post_move_over_under = None
-            post_move_status = None
 
         items.append(
             ClassRebalanceItem(
@@ -443,43 +433,84 @@ def calculate_class_rebalance(
                 ideal_value=ideal_value,
                 over_under=over_under,
                 status=status,
-                post_move_value=round_decimal(post_move_value, 2) if selected_funding_ids else None,
-                post_move_pct=post_move_pct if selected_funding_ids else None,
-                post_move_over_under=post_move_over_under if selected_funding_ids else None,
-                post_move_status=post_move_status if selected_funding_ids else None,
             )
         )
 
     allocation_targets: list[AllocationTarget] = []
+    allocations_by_class: dict[UUID, Decimal] = {}
     stocks_allocation = Decimal("0")
     remaining = available_to_deploy
 
     if remaining > 0 and under_target_classes:
-        under_target_classes.sort(key=lambda x: x[2])
+        under_target_classes.sort(key=lambda x: -x[2])
 
         for class_id, class_name, gap in under_target_classes:
             if remaining <= 0:
                 break
             alloc = min(gap, remaining)
             remaining -= alloc
+            allocations_by_class[class_id] = alloc
 
             at = type_map.get(class_id)
             if at and at.is_exchange_traded:
                 stocks_allocation += alloc
 
-            item = next((i for i in items if i.id == class_id), None)
-            if item:
-                item.allocation_amount = round_decimal(alloc, 2)
-                new_value = (item.post_move_value or item.current_value) + alloc
-                new_over_under = new_value - (item.ideal_value or Decimal("0"))
-                allocation_targets.append(
-                    AllocationTarget(
-                        class_id=class_id,
-                        class_name=class_name,
-                        amount=round_decimal(alloc, 2),
-                        post_move_over_under=round_decimal(new_over_under, 2),
-                    )
+    total_allocated = sum(allocations_by_class.values(), start=Decimal("0"))
+    unallocated = available_to_deploy - total_allocated
+
+    final_values: dict[UUID, Decimal] = {}
+    for at_id in portfolio_values:
+        final_values[at_id] = (
+            post_withdrawal_values[at_id] + allocations_by_class.get(at_id, Decimal("0"))
+        )
+
+    for item in items:
+        if not selected_funding_ids:
+            continue
+
+        at = type_map.get(item.id)
+        if at is None:
+            continue
+
+        final_value = final_values[item.id]
+        final_pct = (
+            round_decimal(final_value / total_value, 4)
+            if total_value > 0
+            else Decimal("0")
+        )
+
+        if item.target_pct is not None:
+            ideal = item.ideal_value or Decimal("0")
+            final_over_under = round_decimal(final_value - ideal, 2)
+
+            if final_over_under > 0:
+                final_status = "over"
+            elif final_over_under < 0:
+                final_status = "under"
+            else:
+                final_status = "balanced"
+        else:
+            final_over_under = None
+            final_status = None
+
+        item.post_move_value = round_decimal(final_value, 2)
+        item.post_move_pct = final_pct
+        item.post_move_over_under = final_over_under
+        item.post_move_status = final_status
+
+        alloc = allocations_by_class.get(item.id)
+        if alloc:
+            item.allocation_amount = round_decimal(alloc, 2)
+            allocation_targets.append(
+                AllocationTarget(
+                    class_id=item.id,
+                    class_name=item.name,
+                    amount=round_decimal(alloc, 2),
+                    post_move_over_under=final_over_under or Decimal("0"),
                 )
+            )
+
+    allocation_targets.sort(key=lambda x: -x.amount)
 
     items.sort(key=lambda x: (x.status == "untracked", -(x.over_under or 0)))
 
@@ -494,6 +525,8 @@ def calculate_class_rebalance(
         available_to_deploy=round_decimal(available_to_deploy, 2),
         allocation_targets=allocation_targets,
         stocks_allocation=round_decimal(stocks_allocation, 2),
+        unallocated=round_decimal(unallocated, 2),
+        total_allocated=round_decimal(total_allocated, 2),
     )
 
 
@@ -632,22 +665,22 @@ def calculate_stock_contribution(
                 if remaining_budget <= 0:
                     break
                 if item.current_price_usd and item.current_price_usd > 0:
-                    if remaining_budget >= item.current_price_usd:
+                    one_share_cost = round_decimal(item.current_price_usd, 2)
+                    if remaining_budget >= one_share_cost:
                         existing = next((a for a in allocated if a[0] is item), None)
                         current_alloc = existing[2] if existing else Decimal("0")
-                        if current_alloc < gap:
-                            one_share = round_decimal(item.current_price_usd, 2)
-                            if remaining_budget >= one_share:
-                                if existing:
-                                    allocated.remove(existing)
-                                    new_shares = existing[1] + 1
-                                    new_amount = round_decimal(Decimal(new_shares) * item.current_price_usd, 2)
-                                    allocated.append((item, new_shares, new_amount))
-                                else:
-                                    allocated.append((item, 1, one_share))
-                                remaining_budget -= one_share
-                                changed = True
-                                break
+                        new_alloc = current_alloc + one_share_cost
+                        if new_alloc <= gap:
+                            if existing:
+                                allocated.remove(existing)
+                                new_shares = existing[1] + 1
+                                new_amount = round_decimal(Decimal(new_shares) * item.current_price_usd, 2)
+                                allocated.append((item, new_shares, new_amount))
+                            else:
+                                allocated.append((item, 1, one_share_cost))
+                            remaining_budget -= one_share_cost
+                            changed = True
+                            break
 
         for item, shares, amount in allocated:
             if shares > 0:

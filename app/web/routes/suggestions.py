@@ -1,3 +1,4 @@
+import decimal
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
 from uuid import UUID
@@ -45,7 +46,7 @@ def _parse_decimal(value: str, field_name: str, allow_negative: bool = False) ->
                 detail=f"Invalid {field_name}: must be >= 0.",
             )
         return result
-    except InvalidOperation as exc:
+    except (InvalidOperation, decimal.Overflow) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Invalid {field_name}: not a valid number.",

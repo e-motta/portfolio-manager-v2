@@ -84,6 +84,8 @@ class ClassRebalanceSummary(BaseModel):
     available_to_deploy: Decimal
     allocation_targets: list[AllocationTarget]
     stocks_allocation: Decimal
+    unallocated: Decimal = Decimal("0")
+    total_allocated: Decimal = Decimal("0")
 
 
 class StockSuggestionItem(BaseModel):
