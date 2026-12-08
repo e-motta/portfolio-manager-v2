@@ -480,3 +480,268 @@ def test_validate_type_targets_ignores_unweighted_classes(session, exchange_type
         Decimal("0"),
     )
     validate_type_targets([weighted, unweighted], new_target=Decimal("0.1"))
+
+
+def test_build_funding_sources_returns_cash_and_bonds(session, exchange_type):
+    from app.services.allocation import build_funding_sources
+
+    portfolio_id = exchange_type.portfolio_id
+    cash = session.exec(select(AssetType).where(AssetType.slug == "cash")).one()
+    bonds = session.exec(select(AssetType).where(AssetType.slug == "bonds")).one()
+    stocks = make_asset_type(session, portfolio_id, "Stocks", Decimal("0.5"), Decimal("0"))
+
+    make_investment(session, cash.id, "Conta Corrente", Decimal("5000"))
+    make_investment(session, bonds.id, "Caixinha", Decimal("10000"))
+    make_investment(session, stocks.id, "Stock Fund", Decimal("20000"))
+
+    asset_types = [cash, bonds, stocks]
+    investments = list(session.exec(select(Investment)).all())
+
+    sources = build_funding_sources(asset_types, investments)
+
+    assert len(sources) == 2
+    assert any(s.name == "Conta Corrente" for s in sources)
+    assert any(s.name == "Caixinha" for s in sources)
+    assert not any(s.name == "Stock Fund" for s in sources)
+
+
+def test_build_funding_sources_excludes_zero_value(session, exchange_type):
+    from app.services.allocation import build_funding_sources
+
+    cash = session.exec(select(AssetType).where(AssetType.slug == "cash")).one()
+    make_investment(session, cash.id, "Empty Account", Decimal("0"))
+
+    asset_types = [cash]
+    investments = list(session.exec(select(Investment)).all())
+
+    sources = build_funding_sources(asset_types, investments)
+    assert len(sources) == 0
+
+
+def test_calculate_class_rebalance_shows_over_under(session, exchange_type):
+    from app.services.allocation import calculate_class_rebalance
+
+    portfolio_id = exchange_type.portfolio_id
+    for at in session.exec(select(AssetType)).all():
+        at.target_pct = None
+        session.add(at)
+    session.commit()
+
+    over_class = make_asset_type(session, portfolio_id, "Over", Decimal("0.3"), Decimal("0"))
+    under_class = make_asset_type(session, portfolio_id, "Under", Decimal("0.7"), Decimal("0"))
+
+    make_investment(session, over_class.id, "Over Fund", Decimal("5000"))
+    make_investment(session, under_class.id, "Under Fund", Decimal("5000"))
+
+    over_class.investments = list(session.exec(select(Investment).where(Investment.asset_type_id == over_class.id)).all())
+    under_class.investments = list(session.exec(select(Investment).where(Investment.asset_type_id == under_class.id)).all())
+
+    investments = list(session.exec(select(Investment)).all())
+    summary = calculate_class_rebalance([over_class, under_class], investments)
+
+    assert summary.total_value == Decimal("10000.00")
+    assert summary.total_target_pct == Decimal("1.0000")
+
+    over_item = next(i for i in summary.items if i.name == "Over")
+    under_item = next(i for i in summary.items if i.name == "Under")
+
+    assert over_item.status == "over"
+    assert over_item.over_under == Decimal("2000.00")
+    assert under_item.status == "under"
+    assert under_item.over_under == Decimal("-2000.00")
+
+
+def test_calculate_class_rebalance_with_zero_targets(session, exchange_type):
+    from app.services.allocation import calculate_class_rebalance
+
+    portfolio_id = exchange_type.portfolio_id
+    for at in session.exec(select(AssetType)).all():
+        at.target_pct = None
+        session.add(at)
+    session.commit()
+
+    no_target = make_asset_type(session, portfolio_id, "NoTarget", None, Decimal("0"))
+    make_investment(session, no_target.id, "Some Fund", Decimal("10000"))
+    no_target.investments = list(session.exec(select(Investment).where(Investment.asset_type_id == no_target.id)).all())
+
+    summary = calculate_class_rebalance([no_target], [])
+
+    assert len(summary.items) == 1
+    assert summary.items[0].status == "untracked"
+    assert summary.items[0].over_under is None
+    assert summary.total_target_pct == Decimal("0.0000")
+
+
+def test_calculate_class_rebalance_targets_not_100(session, exchange_type):
+    from app.services.allocation import calculate_class_rebalance
+
+    portfolio_id = exchange_type.portfolio_id
+    for at in session.exec(select(AssetType)).all():
+        at.target_pct = None
+        session.add(at)
+    session.commit()
+
+    partial = make_asset_type(session, portfolio_id, "Partial", Decimal("0.6"), Decimal("0"))
+    make_investment(session, partial.id, "Fund", Decimal("10000"))
+    partial.investments = list(session.exec(select(Investment).where(Investment.asset_type_id == partial.id)).all())
+
+    summary = calculate_class_rebalance([partial], [])
+
+    assert summary.total_target_pct == Decimal("0.6000")
+    assert summary.items[0].target_pct == Decimal("0.6000")
+
+
+def test_calculate_class_rebalance_funding_selection(session, exchange_type):
+    from app.services.allocation import calculate_class_rebalance
+
+    cash = session.exec(select(AssetType).where(AssetType.slug == "cash")).one()
+    inv1 = make_investment(session, cash.id, "Conta Corrente", Decimal("5000"))
+    make_investment(session, cash.id, "Caixinha", Decimal("3000"))
+
+    investments = list(session.exec(select(Investment)).all())
+
+    summary = calculate_class_rebalance([cash], investments, selected_funding_ids=[inv1.id])
+
+    assert summary.available_to_deploy == Decimal("5000.00")
+    selected = [fs for fs in summary.funding_sources if fs.selected]
+    assert len(selected) == 1
+    assert selected[0].id == inv1.id
+
+
+def test_calculate_stock_contribution_buy_only_whole_shares(session, exchange_type):
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+
+    make_lot(session, exchange_type.id, "AAA", Decimal("10"), Decimal("100"), target_pct=Decimal("0.6"))
+    make_lot(session, exchange_type.id, "BBB", Decimal("5"), Decimal("100"), target_pct=Decimal("0.4"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated,
+        contribution_usd=Decimal("500"),
+        usd_brl_rate=Decimal("5"),
+    )
+
+    for item in summary.items:
+        if item.action == "buy":
+            assert item.suggested_shares is not None
+            assert item.suggested_shares >= 0
+
+
+def test_calculate_stock_contribution_zero_contribution(session, exchange_type):
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+
+    make_lot(session, exchange_type.id, "AAA", Decimal("10"), Decimal("100"), target_pct=Decimal("0.6"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated,
+        contribution_usd=Decimal("0"),
+        usd_brl_rate=Decimal("5"),
+    )
+
+    assert summary.total_suggested_usd == Decimal("0.00")
+
+
+def test_calculate_stock_contribution_buy_and_sell_mode(session, exchange_type):
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+    from app.schemas.allocation import SuggestionMode
+
+    make_lot(session, exchange_type.id, "AAA", Decimal("20"), Decimal("100"), target_pct=Decimal("0.3"))
+    make_lot(session, exchange_type.id, "BBB", Decimal("5"), Decimal("100"), target_pct=Decimal("0.7"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated,
+        contribution_usd=Decimal("0"),
+        usd_brl_rate=Decimal("5"),
+        mode=SuggestionMode.BUY_AND_SELL,
+    )
+
+    actions = {item.symbol: item.action for item in summary.items}
+    assert actions["AAA"] == "sell"
+    assert actions["BBB"] == "buy"
+
+
+def test_calculate_stock_contribution_small_gap(session, exchange_type):
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+
+    make_lot(session, exchange_type.id, "AAA", Decimal("10"), Decimal("100"), target_pct=Decimal("0.5"))
+    make_lot(session, exchange_type.id, "BBB", Decimal("10"), Decimal("100"), target_pct=Decimal("0.5"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated,
+        contribution_usd=Decimal("10"),
+        usd_brl_rate=Decimal("5"),
+    )
+
+    for item in summary.items:
+        assert item.action == "hold" or item.suggested_shares == 0
+
+
+def test_calculate_stock_contribution_scales_when_exceeds_budget(session, exchange_type):
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+
+    make_lot(session, exchange_type.id, "AAA", Decimal("5"), Decimal("100"), target_pct=Decimal("0.5"))
+    make_lot(session, exchange_type.id, "BBB", Decimal("5"), Decimal("100"), target_pct=Decimal("0.5"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated,
+        contribution_usd=Decimal("100"),
+        usd_brl_rate=Decimal("5"),
+    )
+
+    total_buy = sum(item.suggested_amount_usd for item in summary.items if item.action == "buy")
+    assert total_buy <= Decimal("100.00")
+
+
+def test_calculate_class_rebalance_empty_portfolio(session, exchange_type):
+    from app.services.allocation import calculate_class_rebalance
+
+    portfolio_id = exchange_type.portfolio_id
+    for at in session.exec(select(AssetType)).all():
+        at.target_pct = None
+        session.add(at)
+    session.commit()
+
+    empty_class = make_asset_type(session, portfolio_id, "Empty", Decimal("0.5"), Decimal("0"))
+
+    summary = calculate_class_rebalance([empty_class], [])
+
+    assert summary.total_value == Decimal("0.00")
+    assert summary.items[0].current_pct == Decimal("0.0000")
+
+
+def test_calculate_stock_contribution_empty_consolidated(session, exchange_type):
+    from app.services.allocation import calculate_stock_contribution
+
+    summary = calculate_stock_contribution(
+        consolidated=[],
+        contribution_usd=Decimal("1000"),
+        usd_brl_rate=Decimal("5"),
+    )
+
+    assert len(summary.items) == 0
+    assert summary.bucket_value_usd == Decimal("0.00")
+    assert summary.total_suggested_usd == Decimal("0.00")
