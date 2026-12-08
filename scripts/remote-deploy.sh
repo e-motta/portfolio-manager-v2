@@ -27,7 +27,7 @@ DEPLOY_ENV="/etc/portfolio/deploy.env"
 DEPLOY_LOG="/opt/portfolio-manager-v2/deploy-history.log"
 DEPLOY_LOCK="/var/run/portfolio-deploy.lock"
 HEALTH_CHECK_HOST="finance.eduardomotta.dev"
-HEALTH_CHECK_TIMEOUT=180  # 3 minutes
+HEALTH_CHECK_TIMEOUT="${HEALTH_CHECK_TIMEOUT:-600}"  # 10 minutes; override via env
 HEALTH_CHECK_INTERVAL=5
 
 # Compose files used by deploy.py
