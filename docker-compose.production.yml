@@ -28,6 +28,10 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    # Grace for ~5 minute cold starts on the 1 GB micro. interval, timeout,
+    # and retries stay on the base service (30s / 10s / 3).
+    healthcheck:
+      start_period: 120s
 
   postgres:
     logging:
