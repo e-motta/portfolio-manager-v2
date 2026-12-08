@@ -5,6 +5,7 @@ from app.models.asset_type import AssetType
 from app.models.investment import Investment
 from app.models.symbol_target import SymbolTarget
 from app.schemas.allocation import (
+    AllocationTarget,
     ClassRebalanceItem,
     ClassRebalanceSummary,
     FundingSource,
@@ -341,8 +342,10 @@ def calculate_class_rebalance(
     """Calculate class-level rebalance summary.
 
     Shows current vs target allocation for each asset class, with over/under indication.
-    Identifies available funding sources from Cash and Renda Fixa positions.
+    When funding sources are selected, computes the post-move state (after withdrawing
+    from Cash/Renda Fixa) and distributes available funds to under-target classes.
     """
+    type_map = {at.id: at for at in asset_types}
     portfolio_values: dict[UUID, Decimal] = {}
     for at in asset_types:
         portfolio_values[at.id] = get_effective_type_value(at)
@@ -351,19 +354,33 @@ def calculate_class_rebalance(
 
     funding_sources = build_funding_sources(asset_types, investments)
 
+    withdrawals_by_type: dict[UUID, Decimal] = {}
+    available_to_deploy = Decimal("0")
+
     if selected_funding_ids:
         selected_set = set(selected_funding_ids)
         for fs in funding_sources:
-            fs.selected = fs.id in selected_set
+            if fs.id in selected_set:
+                fs.selected = True
+                fs.amount_to_withdraw = fs.current_value
+                available_to_deploy += fs.current_value
+                withdrawals_by_type[fs.asset_type_id] = (
+                    withdrawals_by_type.get(fs.asset_type_id, Decimal("0"))
+                    + fs.current_value
+                )
 
-    available_to_deploy = sum(
-        fs.current_value for fs in funding_sources if fs.selected
-    )
+    post_move_values: dict[UUID, Decimal] = {}
+    for at_id, current in portfolio_values.items():
+        withdrawal = withdrawals_by_type.get(at_id, Decimal("0"))
+        post_move_values[at_id] = current - withdrawal
 
     items: list[ClassRebalanceItem] = []
     total_target_pct = Decimal("0")
     total_over = Decimal("0")
     total_under = Decimal("0")
+    total_current_pct = Decimal("0")
+
+    under_target_classes: list[tuple[UUID, str, Decimal]] = []
 
     for at in asset_types:
         current_value = portfolio_values[at.id]
@@ -372,12 +389,23 @@ def calculate_class_rebalance(
             if total_value > 0
             else Decimal("0")
         )
+        total_current_pct += current_pct
 
         target_pct = at.target_pct
+
+        post_move_value = post_move_values[at.id]
+        post_move_pct = (
+            round_decimal(post_move_value / total_value, 4)
+            if total_value > 0
+            else Decimal("0")
+        )
+
         if target_pct is not None:
             total_target_pct += target_pct
             ideal_value = round_decimal(total_value * target_pct, 2)
             over_under = round_decimal(current_value - ideal_value, 2)
+            post_move_over_under = round_decimal(post_move_value - ideal_value, 2)
+
             if over_under > 0:
                 total_over += over_under
                 status = "over"
@@ -386,10 +414,23 @@ def calculate_class_rebalance(
                 status = "under"
             else:
                 status = "balanced"
+
+            if post_move_over_under > 0:
+                post_move_status = "over"
+            elif post_move_over_under < 0:
+                post_move_status = "under"
+                if at.id not in withdrawals_by_type:
+                    under_target_classes.append(
+                        (at.id, at.name, abs(post_move_over_under))
+                    )
+            else:
+                post_move_status = "balanced"
         else:
             ideal_value = None
             over_under = None
             status = "untracked"
+            post_move_over_under = None
+            post_move_status = None
 
         items.append(
             ClassRebalanceItem(
@@ -402,8 +443,43 @@ def calculate_class_rebalance(
                 ideal_value=ideal_value,
                 over_under=over_under,
                 status=status,
+                post_move_value=round_decimal(post_move_value, 2) if selected_funding_ids else None,
+                post_move_pct=post_move_pct if selected_funding_ids else None,
+                post_move_over_under=post_move_over_under if selected_funding_ids else None,
+                post_move_status=post_move_status if selected_funding_ids else None,
             )
         )
+
+    allocation_targets: list[AllocationTarget] = []
+    stocks_allocation = Decimal("0")
+    remaining = available_to_deploy
+
+    if remaining > 0 and under_target_classes:
+        under_target_classes.sort(key=lambda x: x[2])
+
+        for class_id, class_name, gap in under_target_classes:
+            if remaining <= 0:
+                break
+            alloc = min(gap, remaining)
+            remaining -= alloc
+
+            at = type_map.get(class_id)
+            if at and at.is_exchange_traded:
+                stocks_allocation += alloc
+
+            item = next((i for i in items if i.id == class_id), None)
+            if item:
+                item.allocation_amount = round_decimal(alloc, 2)
+                new_value = (item.post_move_value or item.current_value) + alloc
+                new_over_under = new_value - (item.ideal_value or Decimal("0"))
+                allocation_targets.append(
+                    AllocationTarget(
+                        class_id=class_id,
+                        class_name=class_name,
+                        amount=round_decimal(alloc, 2),
+                        post_move_over_under=round_decimal(new_over_under, 2),
+                    )
+                )
 
     items.sort(key=lambda x: (x.status == "untracked", -(x.over_under or 0)))
 
@@ -412,9 +488,12 @@ def calculate_class_rebalance(
         total_target_pct=round_decimal(total_target_pct, 4),
         total_over=round_decimal(total_over, 2),
         total_under=round_decimal(total_under, 2),
+        total_current_pct=round_decimal(total_current_pct, 4),
         items=items,
         funding_sources=funding_sources,
         available_to_deploy=round_decimal(available_to_deploy, 2),
+        allocation_targets=allocation_targets,
+        stocks_allocation=round_decimal(stocks_allocation, 2),
     )
 
 
@@ -427,7 +506,8 @@ def calculate_stock_contribution(
     """Calculate stock contribution suggestions.
 
     Distributes available funds across underweight positions, suggesting whole shares
-    where prices are known. In buy_and_sell mode, also suggests selling overweight positions.
+    where prices are known. In buy_and_sell mode, also suggests selling overweight positions
+    while respecting the net budget (contribution + proceeds from sells).
     """
     bucket_value_usd = sum(
         (item.current_value_usd for item in consolidated),
@@ -458,31 +538,7 @@ def calculate_stock_contribution(
         gap_usd = round_decimal(ideal_value_usd - current_value_usd, 2)
         gap_brl = round_decimal(gap_usd * usd_brl_rate, 2)
 
-        if mode == SuggestionMode.BUY_ONLY:
-            raw_suggested = max(gap_usd, Decimal("0"))
-        else:
-            raw_suggested = gap_usd
-
         price_usd = item.current_price_usd if item.current_price_usd > 0 else None
-
-        if price_usd and raw_suggested > 0:
-            suggested_shares = int(raw_suggested / price_usd)
-            suggested_amount_usd = round_decimal(Decimal(suggested_shares) * price_usd, 2)
-        elif price_usd and raw_suggested < 0:
-            suggested_shares = -int(abs(raw_suggested) / price_usd)
-            suggested_amount_usd = round_decimal(Decimal(suggested_shares) * price_usd, 2)
-        else:
-            suggested_shares = None
-            suggested_amount_usd = round_decimal(raw_suggested, 2)
-
-        suggested_amount_brl = round_decimal(suggested_amount_usd * usd_brl_rate, 2)
-
-        if suggested_amount_usd > 0:
-            action = "buy"
-        elif suggested_amount_usd < 0:
-            action = "sell"
-        else:
-            action = "hold"
 
         items.append(
             StockSuggestionItem(
@@ -496,43 +552,120 @@ def calculate_stock_contribution(
                 ideal_value_usd=ideal_value_usd,
                 gap_usd=gap_usd,
                 gap_brl=gap_brl,
-                suggested_shares=suggested_shares,
-                suggested_amount_usd=suggested_amount_usd,
-                suggested_amount_brl=suggested_amount_brl,
+                suggested_shares=None,
+                suggested_amount_usd=Decimal("0"),
+                suggested_amount_brl=Decimal("0"),
                 current_price_usd=price_usd,
-                action=action,
+                action="hold",
             )
         )
 
-    if mode == SuggestionMode.BUY_ONLY and contribution_usd > 0:
-        total_suggested = sum(
-            item.suggested_amount_usd for item in items if item.suggested_amount_usd > 0
-        )
-        if total_suggested > contribution_usd:
-            ratio = contribution_usd / total_suggested
-            for item in items:
-                if item.suggested_amount_usd > 0:
-                    scaled = round_decimal(item.suggested_amount_usd * ratio, 2)
-                    if item.current_price_usd and item.current_price_usd > 0:
-                        shares = int(scaled / item.current_price_usd)
-                        item.suggested_shares = shares
-                        item.suggested_amount_usd = round_decimal(
-                            Decimal(shares) * item.current_price_usd, 2
-                        )
-                    else:
-                        item.suggested_amount_usd = scaled
-                    item.suggested_amount_brl = round_decimal(
-                        item.suggested_amount_usd * usd_brl_rate, 2
-                    )
-                    if item.suggested_amount_usd == 0:
-                        item.action = "hold"
+    if mode == SuggestionMode.BUY_AND_SELL:
+        total_sell_usd = Decimal("0")
+        for item in items:
+            if item.gap_usd < 0 and item.current_price_usd:
+                shares_to_sell = int(abs(item.gap_usd) / item.current_price_usd)
+                if shares_to_sell > 0:
+                    sell_amount = round_decimal(Decimal(shares_to_sell) * item.current_price_usd, 2)
+                    item.suggested_shares = -shares_to_sell
+                    item.suggested_amount_usd = -sell_amount
+                    item.suggested_amount_brl = round_decimal(-sell_amount * usd_brl_rate, 2)
+                    item.action = "sell"
+                    total_sell_usd += sell_amount
+            elif item.gap_usd < 0 and not item.current_price_usd:
+                item.suggested_amount_usd = item.gap_usd
+                item.suggested_amount_brl = item.gap_brl
+                item.action = "sell"
+                total_sell_usd += abs(item.gap_usd)
 
-    items.sort(key=lambda x: (x.action != "buy", -x.gap_usd))
+        budget_usd = contribution_usd + total_sell_usd
+        buy_items = [i for i in items if i.gap_usd > 0]
+        buy_items.sort(key=lambda x: -x.gap_usd)
 
-    total_suggested_usd = sum(
+        remaining_budget = budget_usd
+        for item in buy_items:
+            if remaining_budget <= 0:
+                break
+            if item.current_price_usd and item.current_price_usd > 0:
+                max_shares = int(min(item.gap_usd, remaining_budget) / item.current_price_usd)
+                if max_shares > 0:
+                    buy_amount = round_decimal(Decimal(max_shares) * item.current_price_usd, 2)
+                    item.suggested_shares = max_shares
+                    item.suggested_amount_usd = buy_amount
+                    item.suggested_amount_brl = round_decimal(buy_amount * usd_brl_rate, 2)
+                    item.action = "buy"
+                    remaining_budget -= buy_amount
+            else:
+                buy_amount = round_decimal(min(item.gap_usd, remaining_budget), 2)
+                if buy_amount > 0:
+                    item.suggested_amount_usd = buy_amount
+                    item.suggested_amount_brl = round_decimal(buy_amount * usd_brl_rate, 2)
+                    item.action = "buy"
+                    remaining_budget -= buy_amount
+
+    elif mode == SuggestionMode.BUY_ONLY:
+        buy_items = [(i, i.gap_usd) for i in items if i.gap_usd > 0]
+        buy_items.sort(key=lambda x: -x[1])
+
+        remaining_budget = contribution_usd
+        allocated: list[tuple[StockSuggestionItem, int, Decimal]] = []
+
+        for item, gap in buy_items:
+            if remaining_budget <= 0:
+                break
+            if item.current_price_usd and item.current_price_usd > 0:
+                max_shares = int(min(gap, remaining_budget) / item.current_price_usd)
+                if max_shares > 0:
+                    buy_amount = round_decimal(Decimal(max_shares) * item.current_price_usd, 2)
+                    allocated.append((item, max_shares, buy_amount))
+                    remaining_budget -= buy_amount
+            else:
+                buy_amount = round_decimal(min(gap, remaining_budget), 2)
+                if buy_amount > 0:
+                    allocated.append((item, 0, buy_amount))
+                    remaining_budget -= buy_amount
+
+        changed = True
+        while changed and remaining_budget > 0:
+            changed = False
+            for item, gap in buy_items:
+                if remaining_budget <= 0:
+                    break
+                if item.current_price_usd and item.current_price_usd > 0:
+                    if remaining_budget >= item.current_price_usd:
+                        existing = next((a for a in allocated if a[0] is item), None)
+                        current_alloc = existing[2] if existing else Decimal("0")
+                        if current_alloc < gap:
+                            one_share = round_decimal(item.current_price_usd, 2)
+                            if remaining_budget >= one_share:
+                                if existing:
+                                    allocated.remove(existing)
+                                    new_shares = existing[1] + 1
+                                    new_amount = round_decimal(Decimal(new_shares) * item.current_price_usd, 2)
+                                    allocated.append((item, new_shares, new_amount))
+                                else:
+                                    allocated.append((item, 1, one_share))
+                                remaining_budget -= one_share
+                                changed = True
+                                break
+
+        for item, shares, amount in allocated:
+            if shares > 0:
+                item.suggested_shares = shares
+            item.suggested_amount_usd = amount
+            item.suggested_amount_brl = round_decimal(amount * usd_brl_rate, 2)
+            item.action = "buy"
+
+    items.sort(key=lambda x: (x.action == "hold", x.action == "sell", -x.gap_usd))
+
+    total_buy_usd = sum(
         item.suggested_amount_usd for item in items if item.suggested_amount_usd > 0
     )
-    total_suggested_brl = round_decimal(total_suggested_usd * usd_brl_rate, 2)
+    total_sell_usd = sum(
+        abs(item.suggested_amount_usd) for item in items if item.suggested_amount_usd < 0
+    )
+    net_usd = total_buy_usd - total_sell_usd
+    leftover_usd = contribution_usd - net_usd if mode == SuggestionMode.BUY_ONLY else Decimal("0")
 
     return StockContributionSummary(
         bucket_value_usd=round_decimal(bucket_value_usd, 2),
@@ -540,8 +673,14 @@ def calculate_stock_contribution(
         usd_brl_rate=round_decimal(usd_brl_rate, 4),
         contribution_usd=round_decimal(contribution_usd, 2),
         contribution_brl=round_decimal(contribution_brl, 2),
-        total_suggested_usd=round_decimal(total_suggested_usd, 2),
-        total_suggested_brl=round_decimal(total_suggested_brl, 2),
+        total_buy_usd=round_decimal(total_buy_usd, 2),
+        total_buy_brl=round_decimal(total_buy_usd * usd_brl_rate, 2),
+        total_sell_usd=round_decimal(total_sell_usd, 2),
+        total_sell_brl=round_decimal(total_sell_usd * usd_brl_rate, 2),
+        net_usd=round_decimal(net_usd, 2),
+        net_brl=round_decimal(net_usd * usd_brl_rate, 2),
+        leftover_usd=round_decimal(leftover_usd, 2),
+        leftover_brl=round_decimal(leftover_usd * usd_brl_rate, 2),
         items=items,
         target_total_pct=round_decimal(target_total, 4),
         mode=mode,

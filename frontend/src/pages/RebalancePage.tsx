@@ -22,6 +22,14 @@ type FundingSource = {
   asset_type_slug: string;
   current_value: string;
   selected: boolean;
+  amount_to_withdraw: string;
+};
+
+type AllocationTarget = {
+  class_id: string;
+  class_name: string;
+  amount: string;
+  post_move_over_under: string;
 };
 
 type ClassRebalanceItem = {
@@ -34,6 +42,11 @@ type ClassRebalanceItem = {
   ideal_value: string | null;
   over_under: string | null;
   status: string;
+  post_move_value: string | null;
+  post_move_pct: string | null;
+  post_move_over_under: string | null;
+  post_move_status: string | null;
+  allocation_amount: string | null;
 };
 
 type ClassRebalanceSummary = {
@@ -41,9 +54,12 @@ type ClassRebalanceSummary = {
   total_target_pct: string;
   total_over: string;
   total_under: string;
+  total_current_pct: string;
   items: ClassRebalanceItem[];
   funding_sources: FundingSource[];
   available_to_deploy: string;
+  allocation_targets: AllocationTarget[];
+  stocks_allocation: string;
 };
 
 type StockSuggestionItem = {
@@ -70,14 +86,24 @@ type StockContributionSummary = {
   usd_brl_rate: string;
   contribution_usd: string;
   contribution_brl: string;
-  total_suggested_usd: string;
-  total_suggested_brl: string;
+  total_buy_usd: string;
+  total_buy_brl: string;
+  total_sell_usd: string;
+  total_sell_brl: string;
+  net_usd: string;
+  net_brl: string;
+  leftover_usd: string;
+  leftover_brl: string;
   items: StockSuggestionItem[];
   target_total_pct: string;
   mode: string;
 };
 
-function ClassRebalanceView() {
+type ClassRebalanceViewProps = {
+  onNavigateToStocks?: (amount: string) => void;
+};
+
+function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
   const [selectedFunding, setSelectedFunding] = useState<string[]>([]);
   const fundingParam = useDeferredValue(selectedFunding.join(","));
 
@@ -90,6 +116,7 @@ function ClassRebalanceView() {
   });
 
   const data = query.data;
+  const hasSelection = selectedFunding.length > 0;
 
   function toggleFunding(id: string) {
     setSelectedFunding((prev) =>
@@ -110,17 +137,19 @@ function ClassRebalanceView() {
   const trackedItems = data?.items.filter((item) => item.status !== "untracked") || [];
   const untrackedItems = data?.items.filter((item) => item.status === "untracked") || [];
 
+  const totalCurrentPct = data ? asNumber(data.total_current_pct) : 0;
+
   return (
     <>
       <p className="page-lead">
         Veja como cada classe de ativos está em relação ao alvo. Selecione fontes de recursos
-        (conta corrente, caixinhas) para ver quanto pode ser movimentado.
+        (conta corrente, caixinhas) para simular a movimentação e ver onde colocar o dinheiro.
       </p>
 
       {data && data.funding_sources.length > 0 && (
         <section className="panel" style={{ marginBottom: "1rem" }}>
           <div className="panel-head">
-            <h2>Fontes de recursos disponíveis</h2>
+            <h2>Fontes de recursos</h2>
             <div className="btn-row">
               <button type="button" className="btn btn--sm btn--ghost" onClick={selectAllFunding}>
                 Selecionar todos
@@ -160,7 +189,7 @@ function ClassRebalanceView() {
                 </label>
               ))}
             </div>
-            {selectedFunding.length > 0 && (
+            {hasSelection && (
               <div style={{ marginTop: "1rem", padding: "0.75rem", background: "var(--forest-soft)", borderRadius: "6px" }}>
                 <strong>Disponível para movimentar:</strong>{" "}
                 <span style={{ fontSize: "1.1rem", fontWeight: 700 }}>
@@ -191,6 +220,62 @@ function ClassRebalanceView() {
         </div>
       </dl>
 
+      {hasSelection && data && data.allocation_targets.length > 0 && (
+        <section className="panel" style={{ marginBottom: "1rem" }}>
+          <div className="panel-head">
+            <h2>Onde colocar</h2>
+          </div>
+          <div className="panel-body">
+            <p className="preview-note" style={{ marginTop: 0 }}>
+              Distribuição sugerida do valor disponível entre classes abaixo do alvo:
+            </p>
+            <div className="table-wrap">
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>Classe</th>
+                    <th className="num">Valor a alocar</th>
+                    <th className="num">Diferença após</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.allocation_targets.map((target) => {
+                    const postOver = asNumber(target.post_move_over_under);
+                    return (
+                      <tr key={target.class_id}>
+                        <td>{target.class_name}</td>
+                        <td className="num is-positive">{formatBrl(target.amount)}</td>
+                        <td className={`num ${postOver > 0 ? "is-negative" : postOver < 0 ? "is-positive" : ""}`}>
+                          {formatSignedBrl(target.post_move_over_under)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr style={{ fontWeight: 700, background: "var(--paper-2)" }}>
+                    <td>Total</td>
+                    <td className="num">{formatBrl(data.available_to_deploy)}</td>
+                    <td className="num">—</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+            {asNumber(data.stocks_allocation) > 0 && onNavigateToStocks && (
+              <div style={{ marginTop: "1rem" }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onNavigateToStocks(data.stocks_allocation)}
+                >
+                  Ir para Ações com {formatBrl(data.stocks_allocation)}
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {trackedItems.length > 0 && (
         <section className="panel">
           <div className="panel-head">
@@ -200,7 +285,7 @@ function ClassRebalanceView() {
             <ComparisonChart
               rows={trackedItems.map((item) => ({
                 label: item.name,
-                current: item.current_pct,
+                current: hasSelection && item.post_move_pct ? item.post_move_pct : item.current_pct,
                 target: item.target_pct || "0",
               }))}
             />
@@ -217,11 +302,11 @@ function ClassRebalanceView() {
             <thead>
               <tr>
                 <th>Classe de ativos</th>
-                <th className="num">Valor atual</th>
-                <th className="num">% Atual</th>
-                <th className="num">% Alvo</th>
+                <th className="num">{hasSelection ? "Valor após" : "Valor atual"}</th>
+                <th className="num">{hasSelection ? "% após" : "% atual"}</th>
+                <th className="num">% alvo</th>
                 <th className="num">Valor ideal</th>
-                <th className="num">Diferença</th>
+                <th className="num">{hasSelection ? "Diferença após" : "Diferença"}</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -237,19 +322,26 @@ function ClassRebalanceView() {
                 </tr>
               )}
               {trackedItems.map((item) => {
-                const overUnder = asNumber(item.over_under);
+                const displayValue = hasSelection && item.post_move_value ? item.post_move_value : item.current_value;
+                const displayPct = hasSelection && item.post_move_pct ? item.post_move_pct : item.current_pct;
+                const displayOverUnder = hasSelection && item.post_move_over_under !== null ? item.post_move_over_under : item.over_under;
+                const displayStatus = hasSelection && item.post_move_status ? item.post_move_status : item.status;
+                const overUnder = asNumber(displayOverUnder);
                 return (
                   <tr key={item.id}>
                     <td className="card-primary" data-label="Classe">
                       {item.name}
+                      {item.allocation_amount && asNumber(item.allocation_amount) > 0 && (
+                        <div className="cell-sub is-positive">+{formatBrl(item.allocation_amount)}</div>
+                      )}
                     </td>
-                    <td className="num" data-label="Valor atual">
-                      {formatBrl(item.current_value)}
+                    <td className="num" data-label={hasSelection ? "Valor após" : "Valor atual"}>
+                      {formatBrl(displayValue)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% Atual">
-                      {formatPct(item.current_pct)}
+                    <td className="num hide-on-mobile" data-label={hasSelection ? "% após" : "% atual"}>
+                      {formatPct(displayPct)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% Alvo">
+                    <td className="num hide-on-mobile" data-label="% alvo">
                       {formatPct(item.target_pct)}
                     </td>
                     <td className="num hide-on-mobile" data-label="Valor ideal">
@@ -257,23 +349,23 @@ function ClassRebalanceView() {
                     </td>
                     <td
                       className={`num ${overUnder > 0 ? "is-negative" : overUnder < 0 ? "is-positive" : ""}`}
-                      data-label="Diferença"
+                      data-label={hasSelection ? "Diferença após" : "Diferença"}
                     >
-                      {item.over_under ? formatSignedBrl(item.over_under) : "—"}
+                      {displayOverUnder !== null ? formatSignedBrl(displayOverUnder) : "—"}
                     </td>
                     <td data-label="Status">
-                      {item.status === "over" && (
-                        <span className="badge" style={{ background: "var(--copper-soft)", color: "var(--copper)" }}>
+                      {displayStatus === "over" && (
+                        <span className="badge" style={{ background: "var(--copper-soft)", color: "var(--copper)" }} title="Acima do alvo">
                           ACIMA ▲
                         </span>
                       )}
-                      {item.status === "under" && (
-                        <span className="badge" style={{ background: "var(--forest-soft)", color: "var(--forest)" }}>
+                      {displayStatus === "under" && (
+                        <span className="badge" style={{ background: "var(--forest-soft)", color: "var(--forest)" }} title="Abaixo do alvo">
                           ABAIXO ▼
                         </span>
                       )}
-                      {item.status === "balanced" && (
-                        <span className="badge badge--ok">BALANCEADO</span>
+                      {displayStatus === "balanced" && (
+                        <span className="badge badge--ok" title="No alvo">BALANCEADO</span>
                       )}
                     </td>
                   </tr>
@@ -285,7 +377,7 @@ function ClassRebalanceView() {
                 <tr style={{ fontWeight: 700, background: "var(--paper-2)" }}>
                   <td>Total</td>
                   <td className="num">{data ? formatBrl(data.total_value) : "—"}</td>
-                  <td className="num hide-on-mobile">100%</td>
+                  <td className="num hide-on-mobile">{formatPct(totalCurrentPct)}</td>
                   <td className="num hide-on-mobile">{data ? formatPct(data.total_target_pct) : "—"}</td>
                   <td className="num hide-on-mobile">—</td>
                   <td className="num">—</td>
@@ -328,9 +420,13 @@ function ClassRebalanceView() {
   );
 }
 
-function StocksContributionView() {
+type StocksContributionViewProps = {
+  initialContribution?: string;
+};
+
+function StocksContributionView({ initialContribution }: StocksContributionViewProps) {
   const [mode, setMode] = useState<"buy_only" | "buy_and_sell">("buy_only");
-  const [contributionInput, setContributionInput] = useState("0");
+  const [contributionInput, setContributionInput] = useState(initialContribution || "0");
 
   const parsedContribution = useMemo(() => {
     const parsed = parseDecimalInput(contributionInput);
@@ -354,12 +450,14 @@ function StocksContributionView() {
   const sellItems = data?.items.filter((item) => item.action === "sell") || [];
   const holdItems = data?.items.filter((item) => item.action === "hold") || [];
 
+  const hasLeftover = data && asNumber(data.leftover_brl) > 0;
+
   return (
     <>
       <p className="page-lead">
         {mode === "buy_only"
           ? "Distribui o aporte apenas para posições abaixo do alvo, sem vender nada. Sugestões em ações inteiras quando o preço é conhecido."
-          : "Rebalanceamento completo: sugere compras e vendas para atingir os alvos."}
+          : "Rebalanceamento completo: sugere compras e vendas para atingir os alvos, respeitando o orçamento total."}
       </p>
 
       <div className="toolbar">
@@ -414,8 +512,8 @@ function StocksContributionView() {
           <dd>{data ? formatUsd(data.bucket_value_usd) : "—"}</dd>
         </div>
         <div className="stat">
-          <dt>Total sugerido (R$)</dt>
-          <dd>{data ? formatBrl(data.total_suggested_brl) : "—"}</dd>
+          <dt>{mode === "buy_and_sell" ? "Líquido (R$)" : "Total a comprar (R$)"}</dt>
+          <dd>{data ? formatBrl(mode === "buy_and_sell" ? data.net_brl : data.total_buy_brl) : "—"}</dd>
         </div>
         <div className="stat">
           <dt>Cotação USD/BRL</dt>
@@ -426,6 +524,18 @@ function StocksContributionView() {
       {targetWarning && (
         <p className="preview-note" style={{ color: "var(--warning)" }}>
           ⚠ Alvos das ações somam {formatPct(data?.target_total_pct)} (esperado: 100%)
+        </p>
+      )}
+
+      {hasLeftover && mode === "buy_only" && (
+        <p className="preview-note">
+          Sobra: <strong>{formatBrl(data?.leftover_brl)}</strong> (não cabe mais uma ação inteira)
+        </p>
+      )}
+
+      {mode === "buy_and_sell" && data && (asNumber(data.total_sell_brl) > 0 || asNumber(data.total_buy_brl) > 0) && (
+        <p className="preview-note">
+          Compras: {formatBrl(data.total_buy_brl)} · Vendas: {formatBrl(data.total_sell_brl)} · Líquido: {formatBrl(data.net_brl)}
         </p>
       )}
 
@@ -440,9 +550,9 @@ function StocksContributionView() {
                 <tr>
                   <th>Ação</th>
                   <th className="num">Valor atual</th>
-                  <th className="num">% Atual</th>
-                  <th className="num">% Alvo</th>
-                  <th className="num">Gap</th>
+                  <th className="num">% atual</th>
+                  <th className="num">% alvo</th>
+                  <th className="num">Abaixo do alvo</th>
                   <th className="num">Sugestão</th>
                 </tr>
               </thead>
@@ -456,13 +566,13 @@ function StocksContributionView() {
                     <td className="num" data-label="Valor atual">
                       {formatBrl(item.current_value_brl)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% Atual">
+                    <td className="num hide-on-mobile" data-label="% atual">
                       {formatPct(item.current_pct)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% Alvo">
+                    <td className="num hide-on-mobile" data-label="% alvo">
                       {formatPct(item.target_pct)}
                     </td>
-                    <td className="num is-positive" data-label="Gap">
+                    <td className="num is-positive" data-label="Abaixo do alvo" title="Abaixo do alvo">
                       {formatSignedBrl(item.gap_brl)}
                     </td>
                     <td className="num" data-label="Sugestão">
@@ -485,7 +595,7 @@ function StocksContributionView() {
                   <td className="num hide-on-mobile">—</td>
                   <td className="num hide-on-mobile">—</td>
                   <td className="num">—</td>
-                  <td className="num">{data ? formatBrl(data.total_suggested_brl) : "—"}</td>
+                  <td className="num">{data ? formatBrl(data.total_buy_brl) : "—"}</td>
                 </tr>
               </tfoot>
             </table>
@@ -504,9 +614,9 @@ function StocksContributionView() {
                 <tr>
                   <th>Ação</th>
                   <th className="num">Valor atual</th>
-                  <th className="num">% Atual</th>
-                  <th className="num">% Alvo</th>
-                  <th className="num">Excesso</th>
+                  <th className="num">% atual</th>
+                  <th className="num">% alvo</th>
+                  <th className="num">Acima do alvo</th>
                   <th className="num">Sugestão</th>
                 </tr>
               </thead>
@@ -520,13 +630,13 @@ function StocksContributionView() {
                     <td className="num" data-label="Valor atual">
                       {formatBrl(item.current_value_brl)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% Atual">
+                    <td className="num hide-on-mobile" data-label="% atual">
                       {formatPct(item.current_pct)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% Alvo">
+                    <td className="num hide-on-mobile" data-label="% alvo">
                       {formatPct(item.target_pct)}
                     </td>
-                    <td className="num is-negative" data-label="Excesso">
+                    <td className="num is-negative" data-label="Acima do alvo" title="Acima do alvo">
                       {formatSignedBrl(item.gap_brl)}
                     </td>
                     <td className="num" data-label="Sugestão">
@@ -542,6 +652,16 @@ function StocksContributionView() {
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr style={{ fontWeight: 700, background: "var(--paper-2)" }}>
+                  <td>Total de vendas</td>
+                  <td className="num">—</td>
+                  <td className="num hide-on-mobile">—</td>
+                  <td className="num hide-on-mobile">—</td>
+                  <td className="num">—</td>
+                  <td className="num">{data ? formatBrl(data.total_sell_brl) : "—"}</td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </section>
@@ -558,8 +678,8 @@ function StocksContributionView() {
                 <tr>
                   <th>Ação</th>
                   <th className="num">Valor atual</th>
-                  <th className="num">% Atual</th>
-                  <th className="num">% Alvo</th>
+                  <th className="num">% atual</th>
+                  <th className="num">% alvo</th>
                 </tr>
               </thead>
               <tbody>
@@ -594,6 +714,12 @@ function StocksContributionView() {
 
 export function RebalancePage() {
   const [view, setView] = useState<"classes" | "stocks">("classes");
+  const [stocksContribution, setStocksContribution] = useState<string | undefined>();
+
+  function handleNavigateToStocks(amount: string) {
+    setStocksContribution(amount);
+    setView("stocks");
+  }
 
   return (
     <>
@@ -601,7 +727,12 @@ export function RebalancePage() {
         <Segmented
           label="Tipo de rebalanceamento"
           value={view}
-          onChange={setView}
+          onChange={(newView) => {
+            setView(newView);
+            if (newView === "classes") {
+              setStocksContribution(undefined);
+            }
+          }}
           options={[
             { value: "classes", label: "Classes de ativos" },
             { value: "stocks", label: "Ações" },
@@ -609,7 +740,11 @@ export function RebalancePage() {
         />
       </div>
 
-      {view === "classes" ? <ClassRebalanceView /> : <StocksContributionView />}
+      {view === "classes" ? (
+        <ClassRebalanceView onNavigateToStocks={handleNavigateToStocks} />
+      ) : (
+        <StocksContributionView initialContribution={stocksContribution} />
+      )}
     </>
   );
 }

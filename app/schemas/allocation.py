@@ -43,6 +43,7 @@ class FundingSource(BaseModel):
     asset_type_slug: str
     current_value: Decimal
     selected: bool = False
+    amount_to_withdraw: Decimal = Decimal("0")
 
 
 class ClassRebalanceItem(BaseModel):
@@ -56,6 +57,19 @@ class ClassRebalanceItem(BaseModel):
     ideal_value: Decimal | None
     over_under: Decimal | None
     status: str
+    post_move_value: Decimal | None = None
+    post_move_pct: Decimal | None = None
+    post_move_over_under: Decimal | None = None
+    post_move_status: str | None = None
+    allocation_amount: Decimal | None = None
+
+
+class AllocationTarget(BaseModel):
+    """Where to allocate funds for a class."""
+    class_id: UUID
+    class_name: str
+    amount: Decimal
+    post_move_over_under: Decimal
 
 
 class ClassRebalanceSummary(BaseModel):
@@ -64,9 +78,12 @@ class ClassRebalanceSummary(BaseModel):
     total_target_pct: Decimal
     total_over: Decimal
     total_under: Decimal
+    total_current_pct: Decimal
     items: list[ClassRebalanceItem]
     funding_sources: list[FundingSource]
     available_to_deploy: Decimal
+    allocation_targets: list[AllocationTarget]
+    stocks_allocation: Decimal
 
 
 class StockSuggestionItem(BaseModel):
@@ -95,8 +112,14 @@ class StockContributionSummary(BaseModel):
     usd_brl_rate: Decimal
     contribution_usd: Decimal
     contribution_brl: Decimal
-    total_suggested_usd: Decimal
-    total_suggested_brl: Decimal
+    total_buy_usd: Decimal
+    total_buy_brl: Decimal
+    total_sell_usd: Decimal
+    total_sell_brl: Decimal
+    net_usd: Decimal
+    net_brl: Decimal
+    leftover_usd: Decimal
+    leftover_brl: Decimal
     items: list[StockSuggestionItem]
     target_total_pct: Decimal
     mode: SuggestionMode

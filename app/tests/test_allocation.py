@@ -647,7 +647,7 @@ def test_calculate_stock_contribution_zero_contribution(session, exchange_type):
         usd_brl_rate=Decimal("5"),
     )
 
-    assert summary.total_suggested_usd == Decimal("0.00")
+    assert summary.total_buy_usd == Decimal("0.00")
 
 
 def test_calculate_stock_contribution_buy_and_sell_mode(session, exchange_type):
@@ -744,4 +744,146 @@ def test_calculate_stock_contribution_empty_consolidated(session, exchange_type)
 
     assert len(summary.items) == 0
     assert summary.bucket_value_usd == Decimal("0.00")
-    assert summary.total_suggested_usd == Decimal("0.00")
+    assert summary.total_buy_usd == Decimal("0.00")
+
+
+def test_calculate_class_rebalance_post_move_state(session, exchange_type):
+    """When funding sources are selected, show post-move values and status."""
+    from app.services.allocation import calculate_class_rebalance
+
+    portfolio_id = exchange_type.portfolio_id
+    for at in session.exec(select(AssetType)).all():
+        at.target_pct = None
+        session.add(at)
+    session.commit()
+
+    cash = make_asset_type(session, portfolio_id, "Cash", Decimal("0.1"), Decimal("0"), is_exchange_traded=False)
+    cash.slug = "cash"
+    session.add(cash)
+    session.commit()
+
+    stocks = make_asset_type(session, portfolio_id, "Stocks", Decimal("0.9"), Decimal("0"))
+
+    cash_inv = make_investment(session, cash.id, "Conta Corrente", Decimal("2000"))
+    make_investment(session, stocks.id, "Stock Fund", Decimal("8000"))
+
+    cash.investments = list(session.exec(select(Investment).where(Investment.asset_type_id == cash.id)).all())
+    stocks.investments = list(session.exec(select(Investment).where(Investment.asset_type_id == stocks.id)).all())
+    investments = list(session.exec(select(Investment)).all())
+
+    summary = calculate_class_rebalance(
+        [cash, stocks],
+        investments,
+        selected_funding_ids=[cash_inv.id],
+    )
+
+    cash_item = next(i for i in summary.items if i.name == "Cash")
+    assert cash_item.post_move_value == Decimal("0.00")
+    assert cash_item.post_move_status == "under"
+
+
+def test_calculate_class_rebalance_allocation_targets(session, exchange_type):
+    """Allocation targets distribute available funds to under-target classes."""
+    from app.services.allocation import calculate_class_rebalance
+
+    portfolio_id = exchange_type.portfolio_id
+    for at in session.exec(select(AssetType)).all():
+        at.target_pct = None
+        session.add(at)
+    session.commit()
+
+    cash = make_asset_type(session, portfolio_id, "Cash", Decimal("0.1"), Decimal("0"))
+    cash.slug = "cash"
+    session.add(cash)
+    session.commit()
+
+    stocks = make_asset_type(session, portfolio_id, "Stocks", Decimal("0.6"), Decimal("0"))
+    bonds = make_asset_type(session, portfolio_id, "Bonds", Decimal("0.3"), Decimal("0"))
+
+    cash_inv = make_investment(session, cash.id, "Conta Corrente", Decimal("5000"))
+    make_investment(session, stocks.id, "Stock Fund", Decimal("3000"))
+    make_investment(session, bonds.id, "Bond Fund", Decimal("2000"))
+
+    cash.investments = list(session.exec(select(Investment).where(Investment.asset_type_id == cash.id)).all())
+    stocks.investments = list(session.exec(select(Investment).where(Investment.asset_type_id == stocks.id)).all())
+    bonds.investments = list(session.exec(select(Investment).where(Investment.asset_type_id == bonds.id)).all())
+    investments = list(session.exec(select(Investment)).all())
+
+    summary = calculate_class_rebalance(
+        [cash, stocks, bonds],
+        investments,
+        selected_funding_ids=[cash_inv.id],
+    )
+
+    assert summary.available_to_deploy == Decimal("5000.00")
+    assert len(summary.allocation_targets) > 0
+    total_allocated = sum(t.amount for t in summary.allocation_targets)
+    assert total_allocated <= summary.available_to_deploy
+
+
+def test_calculate_stock_contribution_buy_and_sell_respects_budget(session, exchange_type):
+    """In buy_and_sell mode, buys should not exceed contribution + sell proceeds."""
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+    from app.schemas.allocation import SuggestionMode
+
+    make_lot(session, exchange_type.id, "AAA", Decimal("30"), Decimal("100"), target_pct=Decimal("0.2"))
+    make_lot(session, exchange_type.id, "BBB", Decimal("10"), Decimal("100"), target_pct=Decimal("0.8"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated,
+        contribution_usd=Decimal("100"),
+        usd_brl_rate=Decimal("5"),
+        mode=SuggestionMode.BUY_AND_SELL,
+    )
+
+    budget = summary.contribution_usd + summary.total_sell_usd
+    assert summary.total_buy_usd <= budget
+
+
+def test_calculate_stock_contribution_leftover(session, exchange_type):
+    """In buy_only mode, leftover shows unspent cash after whole shares."""
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+
+    make_lot(session, exchange_type.id, "AAA", Decimal("5"), Decimal("100"), target_pct=Decimal("1.0"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated,
+        contribution_usd=Decimal("150"),
+        usd_brl_rate=Decimal("5"),
+    )
+
+    assert summary.leftover_usd == Decimal("50.00")
+
+
+def test_stocks_endpoint_validates_contribution_brl(client):
+    """The /stocks endpoint returns 422 for invalid contribution_brl."""
+    response = client.get("/api/allocation/rebalance/stocks?contribution_brl=garbage")
+    assert response.status_code == 422
+
+    response = client.get("/api/allocation/rebalance/stocks?contribution_brl=NaN")
+    assert response.status_code == 422
+
+    response = client.get("/api/allocation/rebalance/stocks?contribution_brl=-100")
+    assert response.status_code == 422
+
+    response = client.get("/api/allocation/rebalance/stocks?contribution_brl=1e100")
+    assert response.status_code == 422
+
+
+def test_classes_endpoint_validates_funding_ids(client):
+    """The /classes endpoint returns 422 for malformed UUIDs."""
+    response = client.get("/api/allocation/rebalance/classes?funding_ids=not-a-uuid")
+    assert response.status_code == 422
+
+    response = client.get("/api/allocation/rebalance/classes?funding_ids=12345")
+    assert response.status_code == 422
