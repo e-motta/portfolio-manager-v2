@@ -597,9 +597,9 @@ def calculate_stock_contribution(
         total_sell_usd = Decimal("0")
         for item in items:
             if item.gap_usd < 0 and item.current_price_usd:
-                shares_to_sell = int(abs(item.gap_usd) / item.current_price_usd)
+                shares_to_sell = round_decimal(abs(item.gap_usd) / item.current_price_usd, 6)
                 if shares_to_sell > 0:
-                    sell_amount = round_decimal(Decimal(shares_to_sell) * item.current_price_usd, 2)
+                    sell_amount = round_decimal(shares_to_sell * item.current_price_usd, 2)
                     item.suggested_shares = -shares_to_sell
                     item.suggested_amount_usd = -sell_amount
                     item.suggested_amount_brl = round_decimal(-sell_amount * usd_brl_rate, 2)
@@ -620,10 +620,11 @@ def calculate_stock_contribution(
             if remaining_budget <= 0:
                 break
             if item.current_price_usd and item.current_price_usd > 0:
-                max_shares = int(min(item.gap_usd, remaining_budget) / item.current_price_usd)
-                if max_shares > 0:
-                    buy_amount = round_decimal(Decimal(max_shares) * item.current_price_usd, 2)
-                    item.suggested_shares = max_shares
+                amount_to_buy = min(item.gap_usd, remaining_budget)
+                shares_to_buy = round_decimal(amount_to_buy / item.current_price_usd, 6)
+                if shares_to_buy > 0:
+                    buy_amount = round_decimal(shares_to_buy * item.current_price_usd, 2)
+                    item.suggested_shares = shares_to_buy
                     item.suggested_amount_usd = buy_amount
                     item.suggested_amount_brl = round_decimal(buy_amount * usd_brl_rate, 2)
                     item.action = "buy"
@@ -641,46 +642,23 @@ def calculate_stock_contribution(
         buy_items.sort(key=lambda x: -x[1])
 
         remaining_budget = contribution_usd
-        allocated: list[tuple[StockSuggestionItem, int, Decimal]] = []
+        allocated: list[tuple[StockSuggestionItem, Decimal, Decimal]] = []
 
         for item, gap in buy_items:
             if remaining_budget <= 0:
                 break
             if item.current_price_usd and item.current_price_usd > 0:
-                max_shares = int(min(gap, remaining_budget) / item.current_price_usd)
-                if max_shares > 0:
-                    buy_amount = round_decimal(Decimal(max_shares) * item.current_price_usd, 2)
-                    allocated.append((item, max_shares, buy_amount))
+                amount_to_buy = min(gap, remaining_budget)
+                shares_to_buy = round_decimal(amount_to_buy / item.current_price_usd, 6)
+                if shares_to_buy > 0:
+                    buy_amount = round_decimal(shares_to_buy * item.current_price_usd, 2)
+                    allocated.append((item, shares_to_buy, buy_amount))
                     remaining_budget -= buy_amount
             else:
                 buy_amount = round_decimal(min(gap, remaining_budget), 2)
                 if buy_amount > 0:
-                    allocated.append((item, 0, buy_amount))
+                    allocated.append((item, Decimal("0"), buy_amount))
                     remaining_budget -= buy_amount
-
-        changed = True
-        while changed and remaining_budget > 0:
-            changed = False
-            for item, gap in buy_items:
-                if remaining_budget <= 0:
-                    break
-                if item.current_price_usd and item.current_price_usd > 0:
-                    one_share_cost = round_decimal(item.current_price_usd, 2)
-                    if remaining_budget >= one_share_cost:
-                        existing = next((a for a in allocated if a[0] is item), None)
-                        current_alloc = existing[2] if existing else Decimal("0")
-                        new_alloc = current_alloc + one_share_cost
-                        if new_alloc <= gap:
-                            if existing:
-                                allocated.remove(existing)
-                                new_shares = existing[1] + 1
-                                new_amount = round_decimal(Decimal(new_shares) * item.current_price_usd, 2)
-                                allocated.append((item, new_shares, new_amount))
-                            else:
-                                allocated.append((item, 1, one_share_cost))
-                            remaining_budget -= one_share_cost
-                            changed = True
-                            break
 
         for item, shares, amount in allocated:
             if shares > 0:

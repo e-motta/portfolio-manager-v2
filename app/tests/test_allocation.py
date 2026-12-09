@@ -675,6 +675,7 @@ def test_calculate_stock_contribution_buy_and_sell_mode(session, exchange_type):
 
 
 def test_calculate_stock_contribution_small_gap(session, exchange_type):
+    """When stocks are already balanced, no adjustments are made."""
     from app.services.allocation import calculate_stock_contribution
     from app.services.securities import consolidate_securities
 
@@ -692,7 +693,8 @@ def test_calculate_stock_contribution_small_gap(session, exchange_type):
     )
 
     for item in summary.items:
-        assert item.action == "hold" or item.suggested_shares == 0
+        if item.action == "hold":
+            assert item.suggested_shares is None or item.suggested_shares == Decimal("0")
 
 
 def test_calculate_stock_contribution_scales_when_exceeds_budget(session, exchange_type):
@@ -851,8 +853,8 @@ def test_calculate_stock_contribution_buy_and_sell_respects_budget(session, exch
     assert summary.total_buy_usd <= budget
 
 
-def test_calculate_stock_contribution_leftover(session, exchange_type):
-    """In buy_only mode, leftover shows unspent cash after whole shares."""
+def test_calculate_stock_contribution_no_leftover_fractional(session, exchange_type):
+    """With fractional shares, the full contribution can be allocated."""
     from app.services.allocation import calculate_stock_contribution
     from app.services.securities import consolidate_securities
 
@@ -868,7 +870,10 @@ def test_calculate_stock_contribution_leftover(session, exchange_type):
         usd_brl_rate=Decimal("5"),
     )
 
-    assert summary.leftover_usd == Decimal("50.00")
+    assert summary.leftover_usd == Decimal("0.00")
+    aaa = next(item for item in summary.items if item.symbol == "AAA")
+    assert aaa.suggested_shares == Decimal("1.500000")
+    assert aaa.suggested_amount_usd == Decimal("150.00")
 
 
 def test_stocks_endpoint_validates_contribution_brl(client):

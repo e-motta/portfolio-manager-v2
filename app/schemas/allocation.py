@@ -100,7 +100,7 @@ class StockSuggestionItem(BaseModel):
     ideal_value_usd: Decimal
     gap_usd: Decimal
     gap_brl: Decimal
-    suggested_shares: int | None
+    suggested_shares: Decimal | None
     suggested_amount_usd: Decimal
     suggested_amount_brl: Decimal
     current_price_usd: Decimal | None

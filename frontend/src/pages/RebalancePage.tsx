@@ -75,7 +75,7 @@ type StockSuggestionItem = {
   ideal_value_usd: string;
   gap_usd: string;
   gap_brl: string;
-  suggested_shares: number | null;
+  suggested_shares: string | null;
   suggested_amount_usd: string;
   suggested_amount_brl: string;
   current_price_usd: string | null;
@@ -104,6 +104,15 @@ type StockContributionSummary = {
 type ClassRebalanceViewProps = {
   onNavigateToStocks?: (amount: string) => void;
 };
+
+function formatShares(shares: string | null): string {
+  if (shares === null) return "";
+  const num = parseFloat(shares);
+  if (Number.isInteger(num)) {
+    return num.toString();
+  }
+  return num.toFixed(4).replace(/\.?0+$/, "");
+}
 
 function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
   const [selectedFunding, setSelectedFunding] = useState<string[]>([]);
@@ -153,20 +162,20 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
   return (
     <>
       <p className="page-lead">
-        Veja como cada classe de ativos está em relação ao alvo. Selecione fontes de recursos
-        (conta corrente, caixinhas) para simular a movimentação e ver onde colocar o dinheiro.
+        See how each asset class compares to its target. Select funding sources
+        (checking accounts, savings) to simulate a move and see where to allocate.
       </p>
 
       {data && data.funding_sources.length > 0 && (
         <section className="panel" style={{ marginBottom: "1rem" }}>
           <div className="panel-head">
-            <h2>Fontes de recursos</h2>
+            <h2>Funding Sources</h2>
             <div className="btn-row">
               <button type="button" className="btn btn--sm btn--ghost" onClick={selectAllFunding}>
-                Selecionar todos
+                Select All
               </button>
               <button type="button" className="btn btn--sm btn--ghost" onClick={clearFunding}>
-                Limpar
+                Clear
               </button>
             </div>
           </div>
@@ -202,7 +211,7 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
             </div>
             {hasSelection && (
               <div style={{ marginTop: "1rem", padding: "0.75rem", background: "var(--forest-soft)", borderRadius: "6px" }}>
-                <strong>Disponível para movimentar:</strong>{" "}
+                <strong>Available to deploy:</strong>{" "}
                 <span style={{ fontSize: "1.1rem", fontWeight: 700 }}>
                   {formatBrl(data.available_to_deploy)}
                 </span>
@@ -214,19 +223,19 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
 
       <dl className="stats">
         <div className="stat">
-          <dt>Valor total</dt>
+          <dt>Total Value</dt>
           <dd>{data ? formatBrl(data.total_value) : "—"}</dd>
         </div>
         <div className="stat">
-          <dt>Soma dos alvos</dt>
+          <dt>Target Sum</dt>
           <dd>{data ? formatPct(data.total_target_pct) : "—"}</dd>
         </div>
         <div className="stat is-negative">
-          <dt>Acima do alvo</dt>
+          <dt>Over Target</dt>
           <dd>{data ? formatBrl(data.total_over) : "—"}</dd>
         </div>
         <div className="stat is-positive">
-          <dt>Abaixo do alvo</dt>
+          <dt>Under Target</dt>
           <dd>{data ? formatBrl(data.total_under) : "—"}</dd>
         </div>
       </dl>
@@ -234,19 +243,19 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
       {hasSelection && data && (data.allocation_targets.length > 0 || hasUnallocated) && (
         <section className="panel" style={{ marginBottom: "1rem" }}>
           <div className="panel-head">
-            <h2>Onde colocar</h2>
+            <h2>Where to Allocate</h2>
           </div>
           <div className="panel-body">
             <p className="preview-note" style={{ marginTop: 0 }}>
-              Distribuição sugerida do valor disponível entre classes abaixo do alvo:
+              Suggested distribution of available funds among under-target classes:
             </p>
             <div className="table-wrap">
               <table className="data">
                 <thead>
                   <tr>
-                    <th>Classe</th>
-                    <th className="num">Valor a alocar</th>
-                    <th className="num">Diferença após</th>
+                    <th>Class</th>
+                    <th className="num">Amount to Allocate</th>
+                    <th className="num">Difference After</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -264,7 +273,7 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
                   })}
                   {hasUnallocated && (
                     <tr style={{ color: "var(--copper)" }}>
-                      <td>Não alocado</td>
+                      <td>Unallocated</td>
                       <td className="num">{formatBrl(data.unallocated)}</td>
                       <td className="num">—</td>
                     </tr>
@@ -286,7 +295,7 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
                   className="btn"
                   onClick={() => onNavigateToStocks(data.stocks_allocation)}
                 >
-                  Ir para Ações com {formatBrl(data.stocks_allocation)}
+                  Go to Stocks with {formatBrl(data.stocks_allocation)}
                 </button>
               </div>
             )}
@@ -297,7 +306,7 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
       {trackedItems.length > 0 && (
         <section className="panel">
           <div className="panel-head">
-            <h2>Atual vs alvo</h2>
+            <h2>Current vs Target</h2>
           </div>
           <div className="panel-body">
             <ComparisonChart
@@ -313,18 +322,18 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
 
       <section className="panel">
         <div className="panel-head">
-          <h2>Classes com alvo definido</h2>
+          <h2>Classes with Target</h2>
         </div>
         <div className="table-wrap">
           <table className="data cards-sm">
             <thead>
               <tr>
-                <th>Classe de ativos</th>
-                <th className="num">{hasSelection ? "Valor após" : "Valor atual"}</th>
-                <th className="num">{hasSelection ? "% após" : "% atual"}</th>
-                <th className="num">% alvo</th>
-                <th className="num">Valor ideal</th>
-                <th className="num">{hasSelection ? "Diferença após" : "Diferença"}</th>
+                <th>Asset Class</th>
+                <th className="num">{hasSelection ? "Value After" : "Current Value"}</th>
+                <th className="num">{hasSelection ? "% After" : "Current %"}</th>
+                <th className="num">Target %</th>
+                <th className="num">Ideal Value</th>
+                <th className="num">{hasSelection ? "Difference After" : "Difference"}</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -333,8 +342,8 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
                 <tr>
                   <td colSpan={7}>
                     <EmptyState
-                      title="Nenhuma classe com alvo"
-                      body="Configure alvos nas classes de ativos para ver sugestões."
+                      title="No classes with target"
+                      body="Set targets on asset classes to see suggestions."
                     />
                   </td>
                 </tr>
@@ -347,43 +356,43 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
                 const overUnder = asNumber(displayOverUnder);
                 return (
                   <tr key={item.id}>
-                    <td className="card-primary" data-label="Classe">
+                    <td className="card-primary" data-label="Class">
                       {item.name}
                       {item.allocation_amount && asNumber(item.allocation_amount) > 0 && (
                         <div className="cell-sub is-positive">+{formatBrl(item.allocation_amount)}</div>
                       )}
                     </td>
-                    <td className="num" data-label={hasSelection ? "Valor após" : "Valor atual"}>
+                    <td className="num" data-label={hasSelection ? "Value After" : "Current Value"}>
                       {formatBrl(displayValue)}
                     </td>
-                    <td className="num hide-on-mobile" data-label={hasSelection ? "% após" : "% atual"}>
+                    <td className="num hide-on-mobile" data-label={hasSelection ? "% After" : "Current %"}>
                       {formatPct(displayPct)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% alvo">
+                    <td className="num hide-on-mobile" data-label="Target %">
                       {formatPct(item.target_pct)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="Valor ideal">
+                    <td className="num hide-on-mobile" data-label="Ideal Value">
                       {item.ideal_value ? formatBrl(item.ideal_value) : "—"}
                     </td>
                     <td
                       className={`num ${overUnder > 0 ? "is-negative" : overUnder < 0 ? "is-positive" : ""}`}
-                      data-label={hasSelection ? "Diferença após" : "Diferença"}
+                      data-label={hasSelection ? "Difference After" : "Difference"}
                     >
                       {displayOverUnder !== null ? formatSignedBrl(displayOverUnder) : "—"}
                     </td>
                     <td data-label="Status">
                       {displayStatus === "over" && (
-                        <span className="badge" style={{ background: "var(--copper-soft)", color: "var(--copper)" }} title="Acima do alvo">
-                          ACIMA ▲
+                        <span className="badge" style={{ background: "var(--copper-soft)", color: "var(--copper)" }} title="Over target">
+                          OVER ▲
                         </span>
                       )}
                       {displayStatus === "under" && (
-                        <span className="badge" style={{ background: "var(--forest-soft)", color: "var(--forest)" }} title="Abaixo do alvo">
-                          ABAIXO ▼
+                        <span className="badge" style={{ background: "var(--forest-soft)", color: "var(--forest)" }} title="Under target">
+                          UNDER ▼
                         </span>
                       )}
                       {displayStatus === "balanced" && (
-                        <span className="badge badge--ok" title="No alvo">BALANCEADO</span>
+                        <span className="badge badge--ok" title="On target">BALANCED</span>
                       )}
                     </td>
                   </tr>
@@ -410,15 +419,15 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
       {untrackedItems.length > 0 && (
         <section className="panel">
           <div className="panel-head">
-            <h2>Classes sem alvo</h2>
+            <h2>Classes without Target</h2>
           </div>
           <div className="table-wrap">
             <table className="data">
               <thead>
                 <tr>
-                  <th>Classe de ativos</th>
-                  <th className="num">Valor atual</th>
-                  <th className="num">% do total</th>
+                  <th>Asset Class</th>
+                  <th className="num">Current Value</th>
+                  <th className="num">% of Total</th>
                 </tr>
               </thead>
               <tbody>
@@ -477,25 +486,25 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
     <>
       <p className="page-lead">
         {mode === "buy_only"
-          ? "Distribui o aporte apenas para posições abaixo do alvo, sem vender nada. Sugestões em ações inteiras quando o preço é conhecido."
-          : "Rebalanceamento completo: sugere compras e vendas para atingir os alvos, respeitando o orçamento total."}
+          ? "Distributes contributions only to positions below target, without selling. Suggests fractional shares when price is known."
+          : "Full rebalance: suggests buys and sells to reach targets, respecting total budget."}
       </p>
 
       <div className="toolbar">
         <div className="btn-row">
           <Segmented
-            label="Modo de rebalanceamento"
+            label="Rebalance Mode"
             value={mode}
             onChange={setMode}
             options={[
-              { value: "buy_only", label: "Apenas comprar" },
-              { value: "buy_and_sell", label: "Comprar e vender" },
+              { value: "buy_only", label: "Buy Only" },
+              { value: "buy_and_sell", label: "Buy and Sell" },
             ]}
           />
         </div>
         <div className="btn-row">
           <label className="field">
-            Valor a aportar (R$)
+            Contribution Amount (R$)
             <input
               id="contribution-input"
               inputMode="decimal"
@@ -512,7 +521,7 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
           </label>
           {data && (
             <label className="field">
-              Equivalente (USD)
+              Equivalent (USD)
               <input
                 readOnly
                 value={formatUsd(data.contribution_usd)}
@@ -525,84 +534,84 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
 
       <dl className="stats">
         <div className="stat">
-          <dt>Carteira de ações (R$)</dt>
+          <dt>Stock Portfolio (R$)</dt>
           <dd>{data ? formatBrl(data.bucket_value_brl) : "—"}</dd>
         </div>
         <div className="stat">
-          <dt>Carteira de ações (USD)</dt>
+          <dt>Stock Portfolio (USD)</dt>
           <dd>{data ? formatUsd(data.bucket_value_usd) : "—"}</dd>
         </div>
         <div className="stat">
-          <dt>{mode === "buy_and_sell" ? "Líquido (R$)" : "Total a comprar (R$)"}</dt>
+          <dt>{mode === "buy_and_sell" ? "Net (R$)" : "Total to Buy (R$)"}</dt>
           <dd>{data ? formatBrl(mode === "buy_and_sell" ? data.net_brl : data.total_buy_brl) : "—"}</dd>
         </div>
         <div className="stat">
-          <dt>Cotação USD/BRL</dt>
+          <dt>USD/BRL Rate</dt>
           <dd>{data ? asNumber(data.usd_brl_rate).toFixed(4) : "—"}</dd>
         </div>
       </dl>
 
       {targetWarning && (
         <p className="preview-note" style={{ color: "var(--warning)" }}>
-          ⚠ Alvos das ações somam {formatPct(data?.target_total_pct)} (esperado: 100%)
+          ⚠ Stock targets sum to {formatPct(data?.target_total_pct)} (expected: 100%)
         </p>
       )}
 
       {hasLeftover && mode === "buy_only" && (
         <p className="preview-note">
-          Sobra: <strong>{formatBrl(data?.leftover_brl)}</strong>
+          Leftover: <strong>{formatBrl(data?.leftover_brl)}</strong>
           {hasRemainingGaps
-            ? " (não cabe mais uma ação inteira)"
-            : " (todos os alvos foram atingidos)"}
+            ? " (gaps remain unfilled)"
+            : " (all targets reached)"}
         </p>
       )}
 
       {mode === "buy_and_sell" && data && (asNumber(data.total_sell_brl) > 0 || asNumber(data.total_buy_brl) > 0) && (
         <p className="preview-note">
-          Compras: {formatBrl(data.total_buy_brl)} · Vendas: {formatBrl(data.total_sell_brl)} · Líquido: {formatBrl(data.net_brl)}
+          Buys: {formatBrl(data.total_buy_brl)} · Sells: {formatBrl(data.total_sell_brl)} · Net: {formatBrl(data.net_brl)}
         </p>
       )}
 
       {buyItems.length > 0 && (
         <section className="panel">
           <div className="panel-head">
-            <h2>Sugestões de compra</h2>
+            <h2>Buy Suggestions</h2>
           </div>
           <div className="table-wrap">
             <table className="data cards-sm">
               <thead>
                 <tr>
-                  <th>Ação</th>
-                  <th className="num">Valor atual</th>
-                  <th className="num">% atual</th>
-                  <th className="num">% alvo</th>
-                  <th className="num">Abaixo do alvo</th>
-                  <th className="num">Sugestão</th>
+                  <th>Stock</th>
+                  <th className="num">Current Value</th>
+                  <th className="num">Current %</th>
+                  <th className="num">Target %</th>
+                  <th className="num">Under Target</th>
+                  <th className="num">Suggestion</th>
                 </tr>
               </thead>
               <tbody>
                 {buyItems.map((item) => (
                   <tr key={item.id}>
-                    <td className="card-primary" data-label="Ação">
+                    <td className="card-primary" data-label="Stock">
                       <div>{item.symbol}</div>
                       <div className="cell-sub">{item.name}</div>
                     </td>
-                    <td className="num" data-label="Valor atual">
+                    <td className="num" data-label="Current Value">
                       {formatBrl(item.current_value_brl)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% atual">
+                    <td className="num hide-on-mobile" data-label="Current %">
                       {formatPct(item.current_pct)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% alvo">
+                    <td className="num hide-on-mobile" data-label="Target %">
                       {formatPct(item.target_pct)}
                     </td>
-                    <td className="num is-positive" data-label="Abaixo do alvo" title="Abaixo do alvo">
+                    <td className="num is-positive" data-label="Under Target" title="Under target">
                       {formatSignedBrl(item.gap_brl)}
                     </td>
-                    <td className="num" data-label="Sugestão">
+                    <td className="num" data-label="Suggestion">
                       <span className="badge badge--buy">
                         {item.suggested_shares !== null
-                          ? `${item.suggested_shares} ações`
+                          ? `${formatShares(item.suggested_shares)} shares`
                           : formatBrl(item.suggested_amount_brl)}
                       </span>
                       {item.suggested_shares !== null && (
@@ -614,7 +623,7 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
               </tbody>
               <tfoot>
                 <tr style={{ fontWeight: 700, background: "var(--paper-2)" }}>
-                  <td>Total de compras</td>
+                  <td>Total Buys</td>
                   <td className="num">—</td>
                   <td className="num hide-on-mobile">—</td>
                   <td className="num hide-on-mobile">—</td>
@@ -630,43 +639,43 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
       {sellItems.length > 0 && (
         <section className="panel">
           <div className="panel-head">
-            <h2>Sugestões de venda</h2>
+            <h2>Sell Suggestions</h2>
           </div>
           <div className="table-wrap">
             <table className="data cards-sm">
               <thead>
                 <tr>
-                  <th>Ação</th>
-                  <th className="num">Valor atual</th>
-                  <th className="num">% atual</th>
-                  <th className="num">% alvo</th>
-                  <th className="num">Acima do alvo</th>
-                  <th className="num">Sugestão</th>
+                  <th>Stock</th>
+                  <th className="num">Current Value</th>
+                  <th className="num">Current %</th>
+                  <th className="num">Target %</th>
+                  <th className="num">Over Target</th>
+                  <th className="num">Suggestion</th>
                 </tr>
               </thead>
               <tbody>
                 {sellItems.map((item) => (
                   <tr key={item.id}>
-                    <td className="card-primary" data-label="Ação">
+                    <td className="card-primary" data-label="Stock">
                       <div>{item.symbol}</div>
                       <div className="cell-sub">{item.name}</div>
                     </td>
-                    <td className="num" data-label="Valor atual">
+                    <td className="num" data-label="Current Value">
                       {formatBrl(item.current_value_brl)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% atual">
+                    <td className="num hide-on-mobile" data-label="Current %">
                       {formatPct(item.current_pct)}
                     </td>
-                    <td className="num hide-on-mobile" data-label="% alvo">
+                    <td className="num hide-on-mobile" data-label="Target %">
                       {formatPct(item.target_pct)}
                     </td>
-                    <td className="num is-negative" data-label="Acima do alvo" title="Acima do alvo">
+                    <td className="num is-negative" data-label="Over Target" title="Over target">
                       {formatSignedBrl(item.gap_brl)}
                     </td>
-                    <td className="num" data-label="Sugestão">
+                    <td className="num" data-label="Suggestion">
                       <span className="badge badge--sell">
                         {item.suggested_shares !== null
-                          ? `${Math.abs(item.suggested_shares)} ações`
+                          ? `${formatShares(item.suggested_shares)} shares`
                           : formatBrl(Math.abs(asNumber(item.suggested_amount_brl)))}
                       </span>
                       {item.suggested_shares !== null && (
@@ -678,7 +687,7 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
               </tbody>
               <tfoot>
                 <tr style={{ fontWeight: 700, background: "var(--paper-2)" }}>
-                  <td>Total de vendas</td>
+                  <td>Total Sells</td>
                   <td className="num">—</td>
                   <td className="num hide-on-mobile">—</td>
                   <td className="num hide-on-mobile">—</td>
@@ -694,16 +703,16 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
       {holdItems.length > 0 && (
         <section className="panel">
           <div className="panel-head">
-            <h2>Sem ajuste necessário</h2>
+            <h2>No Adjustment Needed</h2>
           </div>
           <div className="table-wrap">
             <table className="data">
               <thead>
                 <tr>
-                  <th>Ação</th>
-                  <th className="num">Valor atual</th>
-                  <th className="num">% atual</th>
-                  <th className="num">% alvo</th>
+                  <th>Stock</th>
+                  <th className="num">Current Value</th>
+                  <th className="num">Current %</th>
+                  <th className="num">Target %</th>
                 </tr>
               </thead>
               <tbody>
@@ -727,8 +736,8 @@ function StocksContributionView({ initialContribution }: StocksContributionViewP
       {!buyItems.length && !sellItems.length && !holdItems.length && (
         <section className="panel">
           <EmptyState
-            title="Nenhuma ação cadastrada"
-            body="Adicione ações e configure alvos para ver sugestões de rebalanceamento."
+            title="No stocks registered"
+            body="Add stocks and set targets to see rebalancing suggestions."
           />
         </section>
       )}
@@ -749,7 +758,7 @@ export function RebalancePage() {
     <>
       <div className="toolbar" style={{ marginBottom: "1.5rem" }}>
         <Segmented
-          label="Tipo de rebalanceamento"
+          label="Rebalance Type"
           value={view}
           onChange={(newView) => {
             setView(newView);
@@ -758,8 +767,8 @@ export function RebalancePage() {
             }
           }}
           options={[
-            { value: "classes", label: "Classes de ativos" },
-            { value: "stocks", label: "Ações" },
+            { value: "classes", label: "Asset Classes" },
+            { value: "stocks", label: "Stocks" },
           ]}
         />
       </div>

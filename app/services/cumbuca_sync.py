@@ -117,7 +117,7 @@ TRANSFER_VENDOR_KEYWORDS = (
 )
 
 ASSET_TYPE_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("poupança", "poupanca", "savings", "cash"), "cash"),
+    (("poupança", "poupanca", "savings", "cash", "caixinha"), "cash"),
     (("cdb", "lci", "lca", "tesouro", "debenture", "debênture", "fixed"), "bonds"),
     (("crypto", "bitcoin"), "crypto"),
     (("fii", "real estate", "imóvel", "imovel"), "real-estate"),
