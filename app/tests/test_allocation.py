@@ -1250,3 +1250,147 @@ def test_security_as_funding_large_contribution(session, exchange_type):
 
     total_buy = sum(item.suggested_amount_usd for item in summary.items if item.suggested_amount_usd > 0)
     assert total_buy + summary.leftover_usd == Decimal("1000.00"), "Total buys + leftover should equal contribution"
+
+
+def test_funding_security_50pct_target_rescales_buy_only_15000(session, exchange_type):
+    """Regression test: 50% target security as funding, buy-only with 15000 BRL contribution.
+
+    When VTI (50% target) is used as funding, its gap cannot be filled by buying VTI.
+    The other securities should have their targets rescaled to 100% and the entire
+    contribution should be distributed among them (leftover ≈ 0).
+    """
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+    from app.schemas.allocation import SuggestionMode
+
+    # VTI: 50% target, $500 current value
+    # VT: 20% target, $200 current value
+    # VXUS: 15% target, $150 current value
+    # BND: 15% target, $150 current value
+    make_lot(session, exchange_type.id, "VTI", Decimal("5"), Decimal("100"), target_pct=Decimal("0.5"))
+    make_lot(session, exchange_type.id, "VT", Decimal("2"), Decimal("100"), target_pct=Decimal("0.2"))
+    make_lot(session, exchange_type.id, "VXUS", Decimal("1.5"), Decimal("100"), target_pct=Decimal("0.15"))
+    make_lot(session, exchange_type.id, "BND", Decimal("1.5"), Decimal("100"), target_pct=Decimal("0.15"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    # Contribution is 15000 BRL = 3000 USD at rate 5
+    summary = calculate_stock_contribution(
+        consolidated=consolidated,
+        contribution_usd=Decimal("3000"),
+        usd_brl_rate=Decimal("5"),
+        mode=SuggestionMode.BUY_ONLY,
+        funding_withdrawals_brl={"VTI": Decimal("2500")},  # 500 USD
+    )
+
+    # VTI should be marked as funding and NOT receive any buys
+    vti_item = next(item for item in summary.items if item.symbol == "VTI")
+    assert vti_item.action == "funding"
+    assert vti_item.suggested_amount_usd == Decimal("0")
+
+    # Total buys should be approximately equal to contribution (leftover ≈ 0)
+    total_buy = sum(item.suggested_amount_usd for item in summary.items if item.suggested_amount_usd > 0)
+    assert total_buy >= Decimal("2990"), f"Expected total buys ≈ 3000, got {total_buy}"
+    assert summary.leftover_usd < Decimal("10"), f"Expected leftover ≈ 0, got {summary.leftover_usd}"
+
+    # Non-funding securities should have rescaled targets summing to 100%
+    non_funding = [i for i in summary.items if i.action != "funding"]
+    rescaled_sum = sum(i.target_pct for i in non_funding)
+    assert abs(rescaled_sum - Decimal("1")) < Decimal("0.001"), f"Rescaled targets should sum to 1, got {rescaled_sum}"
+
+
+def test_funding_security_50pct_target_rescales_buy_only_5000(session, exchange_type):
+    """Regression test: 50% target security as funding, buy-only with 5000 BRL contribution.
+
+    Smaller contribution, same rescaling logic.
+    """
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+    from app.schemas.allocation import SuggestionMode
+
+    make_lot(session, exchange_type.id, "VTI", Decimal("5"), Decimal("100"), target_pct=Decimal("0.5"))
+    make_lot(session, exchange_type.id, "VT", Decimal("2"), Decimal("100"), target_pct=Decimal("0.2"))
+    make_lot(session, exchange_type.id, "VXUS", Decimal("1.5"), Decimal("100"), target_pct=Decimal("0.15"))
+    make_lot(session, exchange_type.id, "BND", Decimal("1.5"), Decimal("100"), target_pct=Decimal("0.15"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    # Contribution is 5000 BRL = 1000 USD at rate 5
+    summary = calculate_stock_contribution(
+        consolidated=consolidated,
+        contribution_usd=Decimal("1000"),
+        usd_brl_rate=Decimal("5"),
+        mode=SuggestionMode.BUY_ONLY,
+        funding_withdrawals_brl={"VTI": Decimal("2500")},
+    )
+
+    total_buy = sum(item.suggested_amount_usd for item in summary.items if item.suggested_amount_usd > 0)
+    assert total_buy >= Decimal("990"), f"Expected total buys ≈ 1000, got {total_buy}"
+    assert summary.leftover_usd < Decimal("10"), f"Expected leftover ≈ 0, got {summary.leftover_usd}"
+
+
+def test_funding_security_50pct_target_rescales_buy_and_sell_15000(session, exchange_type):
+    """Regression test: 50% target security as funding, buy_and_sell with 15000 BRL contribution.
+
+    In buy_and_sell mode:
+    - Net flow should be approximately equal to contribution (not negative)
+    - Sells only happen to rebalance, not to compensate for funding security gap
+    """
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+    from app.schemas.allocation import SuggestionMode
+
+    make_lot(session, exchange_type.id, "VTI", Decimal("5"), Decimal("100"), target_pct=Decimal("0.5"))
+    make_lot(session, exchange_type.id, "VT", Decimal("2"), Decimal("100"), target_pct=Decimal("0.2"))
+    make_lot(session, exchange_type.id, "VXUS", Decimal("1.5"), Decimal("100"), target_pct=Decimal("0.15"))
+    make_lot(session, exchange_type.id, "BND", Decimal("1.5"), Decimal("100"), target_pct=Decimal("0.15"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated=consolidated,
+        contribution_usd=Decimal("3000"),
+        usd_brl_rate=Decimal("5"),
+        mode=SuggestionMode.BUY_AND_SELL,
+        funding_withdrawals_brl={"VTI": Decimal("2500")},
+    )
+
+    # Net flow should be close to contribution (positive), never negative
+    assert summary.net_usd >= Decimal("0"), f"Net should be >= 0 when contributing, got {summary.net_usd}"
+    assert summary.net_usd >= Decimal("2500"), f"Net should be close to contribution 3000, got {summary.net_usd}"
+
+
+def test_funding_security_50pct_target_rescales_buy_and_sell_5000(session, exchange_type):
+    """Regression test: 50% target security as funding, buy_and_sell with 5000 BRL contribution.
+
+    Smaller contribution, same constraint: net flow >= 0.
+    """
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+    from app.schemas.allocation import SuggestionMode
+
+    make_lot(session, exchange_type.id, "VTI", Decimal("5"), Decimal("100"), target_pct=Decimal("0.5"))
+    make_lot(session, exchange_type.id, "VT", Decimal("2"), Decimal("100"), target_pct=Decimal("0.2"))
+    make_lot(session, exchange_type.id, "VXUS", Decimal("1.5"), Decimal("100"), target_pct=Decimal("0.15"))
+    make_lot(session, exchange_type.id, "BND", Decimal("1.5"), Decimal("100"), target_pct=Decimal("0.15"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated=consolidated,
+        contribution_usd=Decimal("1000"),
+        usd_brl_rate=Decimal("5"),
+        mode=SuggestionMode.BUY_AND_SELL,
+        funding_withdrawals_brl={"VTI": Decimal("2500")},
+    )
+
+    # Net flow should be >= 0
+    assert summary.net_usd >= Decimal("0"), f"Net should be >= 0 when contributing, got {summary.net_usd}"

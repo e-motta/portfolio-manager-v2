@@ -589,18 +589,15 @@ def calculate_stock_contribution(
     shares (up to 6 decimal places) where prices are known. Shares below 0.001 are
     treated as rounding noise and zeroed out.
 
-    In buy_and_sell mode, also suggests selling overweight positions while respecting
-    the net budget (contribution + proceeds from sells).
+    When funding securities are involved:
+    - Funding securities are marked with action="funding" and excluded from buys
+    - Non-funding securities have their targets RESCALED to sum to 100%
+    - This ensures all contribution money is distributed among non-funding securities
+    - Gap-filling happens first, then pro-rata by rescaled target if all at/above target
 
-    Args:
-        consolidated: List of consolidated securities to rebalance.
-        contribution_usd: Amount to contribute in USD.
-        usd_brl_rate: Exchange rate for USD to BRL.
-        mode: buy_only or buy_and_sell.
-        funding_withdrawals_brl: Map of symbol -> BRL amount being withdrawn as funding.
-            These securities are kept in the target set (maintaining 100% target sum)
-            but their current value is reduced by the withdrawal amount. They are
-            never suggested for buying since we're already withdrawing from them.
+    In buy_and_sell mode:
+    - Sells overweight positions (based on rescaled targets for non-funding securities)
+    - Never generates net sales larger than needed (net flow >= 0 when contributing)
     """
     funding_symbols: set[str] = set()
     if funding_withdrawals_brl:
@@ -631,6 +628,16 @@ def calculate_stock_contribution(
         start=Decimal("0"),
     )
 
+    non_funding_target_sum = sum(
+        (item.target_pct for item in consolidated if item.symbol not in funding_symbols),
+        start=Decimal("0"),
+    )
+    target_rescale_factor = (
+        Decimal("1") / non_funding_target_sum
+        if non_funding_target_sum > 0
+        else Decimal("1")
+    )
+
     items: list[StockSuggestionItem] = []
 
     for item in consolidated:
@@ -652,13 +659,20 @@ def calculate_stock_contribution(
             else Decimal("0")
         )
 
-        ideal_value_usd = round_decimal(future_bucket_usd * item.target_pct, 2)
+        is_funding_source = item.symbol in funding_symbols
+
+        if is_funding_source:
+            effective_target = item.target_pct
+            ideal_value_usd = round_decimal(future_bucket_usd * item.target_pct, 2)
+        else:
+            rescaled_target = item.target_pct * target_rescale_factor if funding_symbols else item.target_pct
+            effective_target = round_decimal(rescaled_target, 4)
+            ideal_value_usd = round_decimal(future_bucket_usd * rescaled_target, 2)
+
         gap_usd = round_decimal(ideal_value_usd - adjusted_value_usd, 2)
         gap_brl = round_decimal(gap_usd * usd_brl_rate, 2)
 
         price_usd = item.current_price_usd if item.current_price_usd > 0 else None
-
-        is_funding_source = item.symbol in funding_symbols
 
         items.append(
             StockSuggestionItem(
@@ -668,7 +682,7 @@ def calculate_stock_contribution(
                 current_value_usd=round_decimal(adjusted_value_usd, 2),
                 current_value_brl=round_decimal(adjusted_value_brl, 2),
                 current_pct=current_pct,
-                target_pct=round_decimal(item.target_pct, 4),
+                target_pct=effective_target,
                 ideal_value_usd=ideal_value_usd,
                 gap_usd=gap_usd,
                 gap_brl=gap_brl,
@@ -701,6 +715,10 @@ def calculate_stock_contribution(
                 total_sell_usd += abs(item.gap_usd)
 
         budget_usd = contribution_usd + total_sell_usd
+
+        if budget_usd < 0:
+            budget_usd = Decimal("0")
+
         buy_items = [i for i in items if i.gap_usd > 0 and i.action != "funding"]
         buy_items.sort(key=lambda x: -x.gap_usd)
 
@@ -726,14 +744,31 @@ def calculate_stock_contribution(
                     item.action = "buy"
                     remaining_budget -= buy_amount
 
+        total_buy_usd_check = sum(
+            item.suggested_amount_usd for item in items if item.suggested_amount_usd > 0
+        )
+        net_check = total_buy_usd_check - total_sell_usd
+
+        if contribution_usd > 0 and net_check < 0:
+            scale_factor = (contribution_usd + total_buy_usd_check) / total_sell_usd if total_sell_usd > 0 else Decimal("1")
+            for item in items:
+                if item.action == "sell" and scale_factor < 1:
+                    old_sell = abs(item.suggested_amount_usd)
+                    new_sell = round_decimal(old_sell * scale_factor, 2)
+                    item.suggested_amount_usd = -new_sell
+                    item.suggested_amount_brl = round_decimal(-new_sell * usd_brl_rate, 2)
+                    if item.suggested_shares is not None:
+                        item.suggested_shares = round_decimal(item.suggested_shares * scale_factor, 6)
+
     elif mode == SuggestionMode.BUY_ONLY:
-        buy_items = [(i, i.gap_usd) for i in items if i.gap_usd > 0 and i.action != "funding"]
-        buy_items.sort(key=lambda x: -x[1])
+        non_funding_items = [i for i in items if i.action != "funding"]
+        buy_items_with_gap = [(i, i.gap_usd) for i in non_funding_items if i.gap_usd > 0]
+        buy_items_with_gap.sort(key=lambda x: -x[1])
 
         remaining_budget = contribution_usd
         allocated: list[tuple[StockSuggestionItem, Decimal, Decimal]] = []
 
-        for item, gap in buy_items:
+        for item, gap in buy_items_with_gap:
             if remaining_budget <= 0:
                 break
             if item.current_price_usd and item.current_price_usd > 0:
@@ -748,6 +783,42 @@ def calculate_stock_contribution(
                 if buy_amount > 0:
                     allocated.append((item, Decimal("0"), buy_amount))
                     remaining_budget -= buy_amount
+
+        if remaining_budget > FRACTIONAL_THRESHOLD:
+            total_target = sum(
+                (i.target_pct for i in non_funding_items if i.target_pct > 0),
+                start=Decimal("0"),
+            )
+            if total_target > 0:
+                for item in non_funding_items:
+                    if remaining_budget <= 0:
+                        break
+                    if item.target_pct <= 0:
+                        continue
+
+                    pro_rata_share = item.target_pct / total_target
+                    amount_to_buy = round_decimal(remaining_budget * pro_rata_share, 2)
+
+                    if item.current_price_usd and item.current_price_usd > 0:
+                        shares_to_buy = round_decimal(amount_to_buy / item.current_price_usd, 6)
+                        if shares_to_buy >= FRACTIONAL_THRESHOLD:
+                            buy_amount = round_decimal(shares_to_buy * item.current_price_usd, 2)
+                            existing = next((a for a in allocated if a[0] is item), None)
+                            if existing:
+                                idx = allocated.index(existing)
+                                allocated[idx] = (item, existing[1] + shares_to_buy, existing[2] + buy_amount)
+                            else:
+                                allocated.append((item, shares_to_buy, buy_amount))
+                    else:
+                        if amount_to_buy > 0:
+                            existing = next((a for a in allocated if a[0] is item), None)
+                            if existing:
+                                idx = allocated.index(existing)
+                                allocated[idx] = (item, existing[1], existing[2] + amount_to_buy)
+                            else:
+                                allocated.append((item, Decimal("0"), amount_to_buy))
+
+                remaining_budget = Decimal("0")
 
         for item, shares, amount in allocated:
             if shares > 0:
@@ -765,7 +836,7 @@ def calculate_stock_contribution(
         abs(item.suggested_amount_usd) for item in items if item.suggested_amount_usd < 0
     )
     net_usd = total_buy_usd - total_sell_usd
-    leftover_usd = contribution_usd - net_usd if mode == SuggestionMode.BUY_ONLY else Decimal("0")
+    leftover_usd = contribution_usd - total_buy_usd if mode == SuggestionMode.BUY_ONLY else Decimal("0")
 
     return StockContributionSummary(
         bucket_value_usd=round_decimal(bucket_value_usd, 2),

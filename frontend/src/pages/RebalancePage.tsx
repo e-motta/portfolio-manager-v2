@@ -875,10 +875,11 @@ function StocksContributionView({ initialContribution, fundingWithdrawals = [] }
 
       {fundingSymbols.length > 0 && (
         <p className="preview-note" style={{ color: "var(--info, #3b82f6)" }}>
-          ℹ Securities used as funding: {fundingWithdrawals.map((w) => `${w.symbol} (${formatBrl(w.amount_brl)})`).join(", ")}
+          ℹ Funding securities excluded from buys: {fundingWithdrawals.map((w) => `${w.symbol} (${formatBrl(w.amount_brl)})`).join(", ")}
           <br />
           <span style={{ fontSize: "0.9em", opacity: 0.8 }}>
-            Their value is adjusted for the withdrawal. They will not be suggested for buying.
+            Their targets are excluded and remaining securities' targets are rescaled to 100%.
+            The full contribution is distributed among non-funding securities.
           </span>
         </p>
       )}

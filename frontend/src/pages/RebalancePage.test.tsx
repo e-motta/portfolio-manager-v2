@@ -344,8 +344,12 @@ describe("RebalancePage", () => {
       expect(screen.getByText("Conta Corrente")).toBeInTheDocument();
     }, { timeout: 3000 });
 
-    const checkbox = screen.getByRole("checkbox");
-    fireEvent.click(checkbox);
+    // Find the checkbox within the funding row containing "Conta Corrente"
+    const contaCorrenteRow = screen.getByText("Conta Corrente").closest(".funding-row");
+    expect(contaCorrenteRow).toBeInTheDocument();
+    const checkbox = contaCorrenteRow!.querySelector('input[type="checkbox"]');
+    expect(checkbox).toBeInTheDocument();
+    fireEvent.click(checkbox!);
 
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: /Where to Allocate/i })).toBeInTheDocument();
