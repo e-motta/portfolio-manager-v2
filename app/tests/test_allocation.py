@@ -1394,3 +1394,123 @@ def test_funding_security_50pct_target_rescales_buy_and_sell_5000(session, excha
 
     # Net flow should be >= 0
     assert summary.net_usd >= Decimal("0"), f"Net should be >= 0 when contributing, got {summary.net_usd}"
+
+
+def test_funding_security_distributes_to_multiple_etfs_buy_only(session, exchange_type):
+    """Regression test: funding security causes buys to spread across multiple ETFs.
+
+    With Eduardo's real-like data:
+    - VTI: 50% target, ~100k USD holding, used as funding
+    - Non-funding: SCHH 21%, VOOV 10%, XLRE 9%, VBR 5%, IJS 5% = 50% total
+    - After rescaling: SCHH 42%, VOOV 20%, XLRE 18%, VBR 10%, IJS 10% = 100%
+
+    Non-funding bucket = sum of non-funding holdings = ~112.4k
+    Base for ideals = non-funding bucket + contribution
+
+    Key assertions:
+    1. Buys are spread across multiple ETFs (not just the largest-gap one)
+    2. Displayed targets sum to 100% (excluding funding security)
+    3. Total buys ≈ contribution (leftover ≈ 0)
+    """
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+    from app.schemas.allocation import SuggestionMode
+
+    # USD values scaled down by 1000 for test, same proportions
+    # VTI: 100 USD (originally ~100k), 50% target, used as funding
+    # SCHH: 47.9 USD (originally ~47.9k), 21% target
+    # VOOV: 23.0 USD (originally ~23.0k), 10% target
+    # XLRE: 20.5 USD (originally ~20.5k), 9% target
+    # VBR: 10.2 USD (originally ~10.2k), 5% target
+    # IJS: 10.8 USD (originally ~10.8k), 5% target
+    make_lot(session, exchange_type.id, "VTI", Decimal("1"), Decimal("100"), target_pct=Decimal("0.5"))
+    make_lot(session, exchange_type.id, "SCHH", Decimal("0.479"), Decimal("100"), target_pct=Decimal("0.21"))
+    make_lot(session, exchange_type.id, "VOOV", Decimal("0.23"), Decimal("100"), target_pct=Decimal("0.10"))
+    make_lot(session, exchange_type.id, "XLRE", Decimal("0.205"), Decimal("100"), target_pct=Decimal("0.09"))
+    make_lot(session, exchange_type.id, "VBR", Decimal("0.102"), Decimal("100"), target_pct=Decimal("0.05"))
+    make_lot(session, exchange_type.id, "IJS", Decimal("0.108"), Decimal("100"), target_pct=Decimal("0.05"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    # Contribution: 15000 BRL = 2634 USD at rate 5.6931
+    summary = calculate_stock_contribution(
+        consolidated=consolidated,
+        contribution_usd=Decimal("2634"),
+        usd_brl_rate=Decimal("5.6931"),
+        mode=SuggestionMode.BUY_ONLY,
+        funding_withdrawals_brl={"VTI": Decimal("56931")},  # 10000 USD
+    )
+
+    # VTI should be marked as funding with no buys
+    vti_item = next(item for item in summary.items if item.symbol == "VTI")
+    assert vti_item.action == "funding"
+    assert vti_item.suggested_amount_usd == Decimal("0")
+
+    # Non-funding items that received buys
+    buy_items = [i for i in summary.items if i.action == "buy"]
+
+    # At least 3 securities should receive buys (not just one like before)
+    assert len(buy_items) >= 3, f"Expected buys spread across ≥3 ETFs, got {len(buy_items)}: {[i.symbol for i in buy_items]}"
+
+    # All non-funding securities should be under target and receive buys
+    non_funding = [i for i in summary.items if i.action != "funding"]
+    for item in non_funding:
+        assert item.action == "buy", f"{item.symbol} should receive buys (gap={item.gap_usd})"
+
+    # Displayed targets (non-funding) should sum to 100%
+    rescaled_sum = sum(i.target_pct for i in non_funding)
+    assert abs(rescaled_sum - Decimal("1")) < Decimal("0.01"), f"Rescaled targets should sum to 1, got {rescaled_sum}"
+
+    # target_total_pct should be 1.0 (displayed sum excludes funding)
+    assert summary.target_total_pct == Decimal("1.0000"), f"target_total_pct should be 1.0, got {summary.target_total_pct}"
+
+    # Total buys should be approximately equal to contribution
+    total_buy = sum(item.suggested_amount_usd for item in summary.items if item.suggested_amount_usd > 0)
+    assert total_buy >= Decimal("2600"), f"Expected total buys ≈ 2634, got {total_buy}"
+    assert summary.leftover_usd < Decimal("50"), f"Expected leftover ≈ 0, got {summary.leftover_usd}"
+
+
+def test_funding_security_distributes_to_multiple_etfs_buy_and_sell(session, exchange_type):
+    """Regression test: buy_and_sell mode with funding security spreads buys across ETFs.
+
+    Same data as buy_only test, but in buy_and_sell mode.
+    Should rebalance within the non-funding sub-bucket.
+    """
+    from app.services.allocation import calculate_stock_contribution
+    from app.services.securities import consolidate_securities
+    from app.schemas.allocation import SuggestionMode
+
+    make_lot(session, exchange_type.id, "VTI", Decimal("1"), Decimal("100"), target_pct=Decimal("0.5"))
+    make_lot(session, exchange_type.id, "SCHH", Decimal("0.479"), Decimal("100"), target_pct=Decimal("0.21"))
+    make_lot(session, exchange_type.id, "VOOV", Decimal("0.23"), Decimal("100"), target_pct=Decimal("0.10"))
+    make_lot(session, exchange_type.id, "XLRE", Decimal("0.205"), Decimal("100"), target_pct=Decimal("0.09"))
+    make_lot(session, exchange_type.id, "VBR", Decimal("0.102"), Decimal("100"), target_pct=Decimal("0.05"))
+    make_lot(session, exchange_type.id, "IJS", Decimal("0.108"), Decimal("100"), target_pct=Decimal("0.05"))
+
+    lots = session.exec(select(SecurityLot).where(SecurityLot.asset_type_id == exchange_type.id)).all()
+    targets = session.exec(select(SymbolTarget).where(SymbolTarget.asset_type_id == exchange_type.id)).all()
+    consolidated = consolidate_securities(list(lots), list(targets))
+
+    summary = calculate_stock_contribution(
+        consolidated=consolidated,
+        contribution_usd=Decimal("2634"),
+        usd_brl_rate=Decimal("5.6931"),
+        mode=SuggestionMode.BUY_AND_SELL,
+        funding_withdrawals_brl={"VTI": Decimal("56931")},
+    )
+
+    # VTI should be marked as funding
+    vti_item = next(item for item in summary.items if item.symbol == "VTI")
+    assert vti_item.action == "funding"
+
+    # Non-funding items
+    non_funding = [i for i in summary.items if i.action != "funding"]
+
+    # Displayed targets should sum to 100%
+    rescaled_sum = sum(i.target_pct for i in non_funding)
+    assert abs(rescaled_sum - Decimal("1")) < Decimal("0.01"), f"Rescaled targets should sum to 1, got {rescaled_sum}"
+
+    # Net flow should be close to contribution (not negative)
+    assert summary.net_usd >= Decimal("0"), f"Net should be >= 0 when contributing, got {summary.net_usd}"

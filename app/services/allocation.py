@@ -591,9 +591,13 @@ def calculate_stock_contribution(
 
     When funding securities are involved:
     - Funding securities are marked with action="funding" and excluded from buys
-    - Non-funding securities have their targets RESCALED to sum to 100%
-    - This ensures all contribution money is distributed among non-funding securities
-    - Gap-filling happens first, then pro-rata by rescaled target if all at/above target
+    - Everything is computed on the NON-funding sub-bucket:
+        base = sum of non-funding holdings + contribution
+        ideal_i = rescaled_target_i × base
+        gap_i = ideal_i − holding_i
+    - Non-funding targets are rescaled to sum to 100%
+    - Funding securities show original target but are excluded from target sum
+    - Displayed target sum = 100% (non-funding only)
 
     In buy_and_sell mode:
     - Sells overweight positions (based on rescaled targets for non-funding securities)
@@ -603,30 +607,18 @@ def calculate_stock_contribution(
     if funding_withdrawals_brl:
         funding_symbols = set(funding_withdrawals_brl.keys())
 
-    total_funding_withdrawal_brl = sum(
-        (funding_withdrawals_brl.get(c.symbol, Decimal("0")) for c in consolidated),
-        start=Decimal("0"),
-    ) if funding_withdrawals_brl else Decimal("0")
-    total_funding_withdrawal_usd = (
-        total_funding_withdrawal_brl / usd_brl_rate
-        if usd_brl_rate > 0
-        else Decimal("0")
-    )
-
     bucket_value_usd = sum(
         (item.current_value_usd for item in consolidated),
         start=Decimal("0"),
     )
-    post_withdrawal_bucket_usd = bucket_value_usd - total_funding_withdrawal_usd
     bucket_value_brl = bucket_value_usd * usd_brl_rate
-
-    future_bucket_usd = post_withdrawal_bucket_usd + contribution_usd
     contribution_brl = contribution_usd * usd_brl_rate
 
-    target_total = sum(
-        (item.target_pct for item in consolidated),
+    non_funding_bucket_usd = sum(
+        (item.current_value_usd for item in consolidated if item.symbol not in funding_symbols),
         start=Decimal("0"),
     )
+    non_funding_base_usd = non_funding_bucket_usd + contribution_usd
 
     non_funding_target_sum = sum(
         (item.target_pct for item in consolidated if item.symbol not in funding_symbols),
@@ -636,6 +628,11 @@ def calculate_stock_contribution(
         Decimal("1") / non_funding_target_sum
         if non_funding_target_sum > 0
         else Decimal("1")
+    )
+
+    target_total = sum(
+        (item.target_pct for item in consolidated),
+        start=Decimal("0"),
     )
 
     items: list[StockSuggestionItem] = []
@@ -650,27 +647,31 @@ def calculate_stock_contribution(
 
         original_value_usd = item.current_value_usd
         original_value_brl = item.current_value_brl
-        adjusted_value_usd = max(Decimal("0"), original_value_usd - withdrawal_usd)
-        adjusted_value_brl = max(Decimal("0"), original_value_brl - withdrawal_brl)
-
-        current_pct = (
-            round_decimal(adjusted_value_usd / post_withdrawal_bucket_usd, 4)
-            if post_withdrawal_bucket_usd > 0
-            else Decimal("0")
-        )
-
         is_funding_source = item.symbol in funding_symbols
 
         if is_funding_source:
+            adjusted_value_usd = max(Decimal("0"), original_value_usd - withdrawal_usd)
+            adjusted_value_brl = max(Decimal("0"), original_value_brl - withdrawal_brl)
             effective_target = item.target_pct
-            ideal_value_usd = round_decimal(future_bucket_usd * item.target_pct, 2)
+            ideal_value_usd = Decimal("0")
+            gap_usd = Decimal("0")
+            gap_brl = Decimal("0")
+            current_pct = Decimal("0")
         else:
+            adjusted_value_usd = original_value_usd
+            adjusted_value_brl = original_value_brl
+
+            current_pct = (
+                round_decimal(adjusted_value_usd / non_funding_bucket_usd, 4)
+                if non_funding_bucket_usd > 0
+                else Decimal("0")
+            )
+
             rescaled_target = item.target_pct * target_rescale_factor if funding_symbols else item.target_pct
             effective_target = round_decimal(rescaled_target, 4)
-            ideal_value_usd = round_decimal(future_bucket_usd * rescaled_target, 2)
-
-        gap_usd = round_decimal(ideal_value_usd - adjusted_value_usd, 2)
-        gap_brl = round_decimal(gap_usd * usd_brl_rate, 2)
+            ideal_value_usd = round_decimal(non_funding_base_usd * rescaled_target, 2)
+            gap_usd = round_decimal(ideal_value_usd - adjusted_value_usd, 2)
+            gap_brl = round_decimal(gap_usd * usd_brl_rate, 2)
 
         price_usd = item.current_price_usd if item.current_price_usd > 0 else None
 
@@ -838,6 +839,10 @@ def calculate_stock_contribution(
     net_usd = total_buy_usd - total_sell_usd
     leftover_usd = contribution_usd - total_buy_usd if mode == SuggestionMode.BUY_ONLY else Decimal("0")
 
+    displayed_target_total = (
+        Decimal("1") if funding_symbols else target_total
+    )
+
     return StockContributionSummary(
         bucket_value_usd=round_decimal(bucket_value_usd, 2),
         bucket_value_brl=round_decimal(bucket_value_brl, 2),
@@ -853,6 +858,6 @@ def calculate_stock_contribution(
         leftover_usd=round_decimal(leftover_usd, 2),
         leftover_brl=round_decimal(leftover_usd * usd_brl_rate, 2),
         items=items,
-        target_total_pct=round_decimal(target_total, 4),
+        target_total_pct=round_decimal(displayed_target_total, 4),
         mode=mode,
     )
