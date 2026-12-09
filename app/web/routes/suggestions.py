@@ -186,7 +186,7 @@ def stock_contribution(
     session: SessionDep,
     mode: Annotated[SuggestionMode, Query()] = SuggestionMode.BUY_ONLY,
     contribution_brl: Annotated[str, Query()] = "0",
-    exclude_symbols: Annotated[str, Query()] = "",
+    funding_withdrawals: Annotated[str, Query()] = "",
 ):
     """Get stock contribution suggestions with fractional share amounts.
 
@@ -198,14 +198,24 @@ def stock_contribution(
     while respecting the net budget.
 
     Args:
-        exclude_symbols: Comma-separated list of symbols to exclude
-            (e.g., securities used as funding sources).
+        funding_withdrawals: Comma-separated 'symbol:amount_brl' pairs for
+            securities being used as funding sources. The amount is subtracted
+            from the security's current value. These securities are kept in
+            the target set but are never suggested for buying (we're already
+            withdrawing from them).
     """
     contribution_brl_decimal = _parse_decimal(contribution_brl, "contribution_brl")
 
-    exclude_set: set[str] | None = None
-    if exclude_symbols.strip():
-        exclude_set = {s.strip().upper() for s in exclude_symbols.split(",") if s.strip()}
+    funding_map: dict[str, Decimal] = {}
+    if funding_withdrawals.strip():
+        for part in funding_withdrawals.split(","):
+            part = part.strip()
+            if not part or ":" not in part:
+                continue
+            symbol, amount_str = part.split(":", 1)
+            symbol = symbol.strip().upper()
+            amount = _parse_decimal(amount_str.strip(), f"funding amount for {symbol}")
+            funding_map[symbol] = funding_map.get(symbol, Decimal("0")) + amount
 
     consolidated = get_consolidated_securities(session)
     usd_brl_rate = fetch_usd_brl_rate()
@@ -221,6 +231,6 @@ def stock_contribution(
         contribution_usd=contribution_usd,
         usd_brl_rate=usd_brl_rate,
         mode=mode,
-        exclude_symbols=exclude_set,
+        funding_withdrawals_brl=funding_map if funding_map else None,
     )
     return json_ok(summary.model_dump())

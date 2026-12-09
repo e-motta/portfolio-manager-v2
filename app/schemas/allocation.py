@@ -78,6 +78,12 @@ class AllocationTarget(BaseModel):
     post_move_over_under: Decimal
 
 
+class FundingSecurityWithdrawal(BaseModel):
+    """A security being used as a funding source with its withdrawal amount."""
+    symbol: str
+    amount_brl: Decimal
+
+
 class ClassRebalanceSummary(BaseModel):
     """Summary of asset class rebalance."""
     total_value: Decimal
@@ -92,7 +98,7 @@ class ClassRebalanceSummary(BaseModel):
     stocks_allocation: Decimal
     unallocated: Decimal = Decimal("0")
     total_allocated: Decimal = Decimal("0")
-    funding_security_symbols: list[str] = []  # Securities used as funding (exclude from stocks view)
+    funding_security_withdrawals: list[FundingSecurityWithdrawal] = []
 
 
 class StockSuggestionItem(BaseModel):

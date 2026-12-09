@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useDeferredValue, useMemo, useState, useCallback } from "react";
+import { useDeferredValue, useMemo, useState, useCallback, useRef, useLayoutEffect } from "react";
 import { getJson } from "../api/client";
 import { ComparisonChart } from "../components/ComparisonChart";
 import { EmptyState } from "../components/EmptyState";
@@ -51,6 +51,11 @@ type ClassRebalanceItem = {
   allocation_amount: string | null;
 };
 
+type FundingSecurityWithdrawal = {
+  symbol: string;
+  amount_brl: string;
+};
+
 type ClassRebalanceSummary = {
   total_value: string;
   total_target_pct: string;
@@ -64,7 +69,7 @@ type ClassRebalanceSummary = {
   stocks_allocation: string;
   unallocated: string;
   total_allocated: string;
-  funding_security_symbols: string[];
+  funding_security_withdrawals: FundingSecurityWithdrawal[];
 };
 
 type StockSuggestionItem = {
@@ -146,8 +151,281 @@ function buildFundingParam(selection: FundingSelection): string {
     .join(",");
 }
 
+type FundingSourcesPanelProps = {
+  groups: GroupedSources[];
+  selection: FundingSelection;
+  collapsedGroups: Set<string>;
+  searchQuery: string;
+  onSearchChange: (value: string) => void;
+  onToggleGroup: (slug: string) => void;
+  onToggleSource: (source: FundingSource) => void;
+  onUpdateAmount: (id: string, value: string) => void;
+  onSelectAllInGroup: (sources: FundingSource[]) => void;
+  onClearGroup: (sources: FundingSource[]) => void;
+  onClearAll: () => void;
+  selectedCount: number;
+  selectedTotal: number;
+};
+
+function FundingSourcesPanel({
+  groups,
+  selection,
+  collapsedGroups,
+  searchQuery,
+  onSearchChange,
+  onToggleGroup,
+  onToggleSource,
+  onUpdateAmount,
+  onSelectAllInGroup,
+  onClearGroup,
+  onClearAll,
+  selectedCount,
+  selectedTotal,
+}: FundingSourcesPanelProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollPosRef = useRef(0);
+  const isUserInteraction = useRef(false);
+
+  // Save scroll position before any state change
+  const saveScrollPosition = useCallback(() => {
+    if (listRef.current) {
+      scrollPosRef.current = listRef.current.scrollTop;
+      isUserInteraction.current = true;
+    }
+  }, []);
+
+  // Restore scroll position after render
+  useLayoutEffect(() => {
+    if (isUserInteraction.current && listRef.current) {
+      listRef.current.scrollTop = scrollPosRef.current;
+      isUserInteraction.current = false;
+    }
+  });
+
+  const handleToggleSource = useCallback(
+    (source: FundingSource) => {
+      saveScrollPosition();
+      onToggleSource(source);
+    },
+    [saveScrollPosition, onToggleSource]
+  );
+
+  const handleUpdateAmount = useCallback(
+    (id: string, value: string) => {
+      saveScrollPosition();
+      onUpdateAmount(id, value);
+    },
+    [saveScrollPosition, onUpdateAmount]
+  );
+
+  const handleToggleGroup = useCallback(
+    (slug: string) => {
+      saveScrollPosition();
+      onToggleGroup(slug);
+    },
+    [saveScrollPosition, onToggleGroup]
+  );
+
+  const hasSelection = selectedCount > 0;
+
+  if (groups.length === 0 && searchQuery) {
+    return (
+      <section className="funding-panel" style={{ marginBottom: "1rem" }}>
+        <div className="funding-search">
+          <input
+            type="search"
+            placeholder="Search sources..."
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+          />
+          {hasSelection && (
+            <button type="button" className="btn btn--sm btn--ghost" onClick={onClearAll}>
+              Clear ({selectedCount})
+            </button>
+          )}
+        </div>
+        <div className="funding-empty">
+          <strong>No matching sources</strong>
+          <span>Try a different search term</span>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="funding-panel" style={{ marginBottom: "1rem" }}>
+      {hasSelection && (
+        <div className="funding-summary">
+          <span className="funding-summary__count">
+            {selectedCount} source{selectedCount !== 1 ? "s" : ""} selected
+          </span>
+          <span className="funding-summary__total">{formatBrl(selectedTotal)}</span>
+        </div>
+      )}
+
+      <div className="funding-search">
+        <input
+          type="search"
+          placeholder="Search sources..."
+          value={searchQuery}
+          onChange={(e) => onSearchChange(e.target.value)}
+        />
+        {hasSelection && (
+          <button type="button" className="btn btn--sm btn--ghost" onClick={onClearAll}>
+            Clear ({selectedCount})
+          </button>
+        )}
+      </div>
+
+      <div className="funding-list" ref={listRef}>
+        {groups.map((group) => {
+          const isCollapsed = collapsedGroups.has(group.groupSlug);
+          const groupSelectedCount = group.sources.filter(
+            (s) => selection[s.id] && asNumber(selection[s.id]) > 0
+          ).length;
+          const groupSelectedTotal = group.sources.reduce((sum, s) => {
+            const amt = selection[s.id];
+            return sum + (amt ? asNumber(amt) : 0);
+          }, 0);
+          const allSelected = groupSelectedCount === group.sources.length;
+          const someSelected = groupSelectedCount > 0 && !allSelected;
+
+          const handleGroupCheckboxClick = (e: React.MouseEvent) => {
+            e.stopPropagation();
+            saveScrollPosition();
+            if (allSelected || someSelected) {
+              onClearGroup(group.sources);
+            } else {
+              onSelectAllInGroup(group.sources);
+            }
+          };
+
+          return (
+            <div key={group.groupSlug} className="funding-group">
+              <div
+                className="funding-group__header"
+                onClick={() => handleToggleGroup(group.groupSlug)}
+              >
+                <input
+                  type="checkbox"
+                  className={`funding-group__checkbox${someSelected ? " indeterminate" : ""}`}
+                  checked={allSelected}
+                  onChange={() => {}}
+                  onClick={handleGroupCheckboxClick}
+                />
+                <div className="funding-group__title">
+                  <span className="toggle">{isCollapsed ? "▶" : "▼"}</span>
+                  {group.groupName}
+                  <span className="badge" style={{ fontSize: "0.7rem" }}>
+                    {group.sources.length}
+                  </span>
+                </div>
+                {groupSelectedCount > 0 && (
+                  <div className="funding-group__meta">
+                    <strong>{groupSelectedCount}</strong> · {formatBrl(groupSelectedTotal)}
+                  </div>
+                )}
+                <div className="funding-group__total">{formatBrl(group.totalValue)}</div>
+              </div>
+
+              {!isCollapsed && (
+                <div className="funding-group__items">
+                  {group.sources.map((source) => {
+                    const isSelected = Boolean(
+                      selection[source.id] && asNumber(selection[source.id]) > 0
+                    );
+                    const currentAmount = selection[source.id] || "";
+                    const maxValue = asNumber(source.current_value);
+                    const currentValue = asNumber(currentAmount);
+                    const hasError = isSelected && (currentValue < 0 || currentValue > maxValue);
+
+                    return (
+                      <div
+                        key={source.id}
+                        className={`funding-row${isSelected ? " is-selected" : ""}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => handleToggleSource(source)}
+                        />
+                        <div className="funding-row__info">
+                          <div className="funding-row__name" title={source.name}>
+                            {source.symbol ? (
+                              <>
+                                <span className="symbol">{source.symbol}</span>
+                                {" · "}
+                                {source.name}
+                              </>
+                            ) : (
+                              source.name
+                            )}
+                          </div>
+                          <div className="funding-row__sub" title={source.institution}>
+                            {source.institution}
+                          </div>
+                        </div>
+                        <div className="funding-row__value">{formatBrl(source.current_value)}</div>
+                        {isSelected ? (
+                          <div className="funding-row__input">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={currentAmount}
+                              className={hasError ? "has-error" : ""}
+                              onChange={(e) => handleUpdateAmount(source.id, e.target.value)}
+                              onBlur={() => {
+                                const parsed = parseDecimalInput(currentAmount);
+                                if (parsed !== null) {
+                                  const clamped = Math.min(Math.max(0, asNumber(parsed)), maxValue);
+                                  handleUpdateAmount(source.id, clamped.toFixed(2));
+                                }
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              title={`Amount (max: ${formatBrl(source.current_value)})`}
+                            />
+                            <button
+                              type="button"
+                              className="btn-quick"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleUpdateAmount(source.id, source.current_value);
+                              }}
+                              title="Use full amount"
+                            >
+                              Max
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-quick"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                saveScrollPosition();
+                                onToggleSource(source);
+                              }}
+                              title="Remove from selection"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ) : (
+                          <div style={{ minWidth: "11rem" }} />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 type ClassRebalanceViewProps = {
-  onNavigateToStocks?: (amount: string, excludeSymbols: string[]) => void;
+  onNavigateToStocks?: (amount: string, fundingWithdrawals: FundingSecurityWithdrawal[]) => void;
 };
 
 function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
@@ -270,259 +548,21 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
       </p>
 
       {data && data.funding_sources.length > 0 && (
-        <section className="panel" style={{ marginBottom: "1rem" }}>
-          <div className="panel-head">
-            <h2>Funding Sources</h2>
-            <div className="btn-row">
-              {hasSelection && (
-                <button type="button" className="btn btn--sm btn--ghost" onClick={clearAll}>
-                  Clear All ({selectedCount})
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="panel-body">
-            <div style={{ marginBottom: "0.75rem" }}>
-              <input
-                type="search"
-                placeholder="Search sources..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                style={{
-                  width: "100%",
-                  padding: "0.5rem 0.75rem",
-                  borderRadius: "6px",
-                  border: "1px solid var(--border)",
-                  background: "var(--paper)",
-                }}
-              />
-            </div>
-
-            {hasSelection && (
-              <div
-                style={{
-                  marginBottom: "0.75rem",
-                  padding: "0.75rem",
-                  background: "var(--forest-soft)",
-                  borderRadius: "6px",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: "0.5rem",
-                }}
-              >
-                <span>
-                  <strong>Selected:</strong> {selectedCount} source{selectedCount !== 1 ? "s" : ""}
-                </span>
-                <span style={{ fontSize: "1.1rem", fontWeight: 700 }}>
-                  Total: {formatBrl(selectedTotal)}
-                </span>
-              </div>
-            )}
-
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
-              {filteredGroups.map((group) => {
-                const isCollapsed = collapsedGroups.has(group.groupSlug);
-                const groupSelectedCount = group.sources.filter(
-                  (s) => selection[s.id] && asNumber(selection[s.id]) > 0
-                ).length;
-
-                return (
-                  <div
-                    key={group.groupSlug}
-                    style={{
-                      border: "1px solid var(--border)",
-                      borderRadius: "8px",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        padding: "0.5rem 0.75rem",
-                        background: "var(--paper-2)",
-                        cursor: "pointer",
-                      }}
-                      onClick={() => toggleGroup(group.groupSlug)}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                        <span style={{ fontSize: "0.75rem" }}>{isCollapsed ? "▶" : "▼"}</span>
-                        <strong>{group.groupName}</strong>
-                        <span className="badge" style={{ fontSize: "0.7rem" }}>
-                          {group.sources.length}
-                        </span>
-                        {groupSelectedCount > 0 && (
-                          <span
-                            className="badge"
-                            style={{
-                              fontSize: "0.7rem",
-                              background: "var(--forest-soft)",
-                              color: "var(--forest)",
-                            }}
-                          >
-                            {groupSelectedCount} selected
-                          </span>
-                        )}
-                      </div>
-                      <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>
-                        {formatBrl(group.totalValue)}
-                      </span>
-                    </div>
-
-                    {!isCollapsed && (
-                      <div style={{ padding: "0.5rem" }}>
-                        <div
-                          style={{
-                            display: "flex",
-                            gap: "0.5rem",
-                            marginBottom: "0.5rem",
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className="btn btn--sm btn--ghost"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              selectAllInGroup(group.sources);
-                            }}
-                          >
-                            Select All
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn--sm btn--ghost"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              clearGroup(group.sources);
-                            }}
-                          >
-                            Clear
-                          </button>
-                        </div>
-
-                        <div
-                          style={{
-                            display: "grid",
-                            gap: "0.25rem",
-                            maxHeight: "300px",
-                            overflowY: "auto",
-                          }}
-                        >
-                          {group.sources.map((source) => {
-                            const isSelected = Boolean(
-                              selection[source.id] && asNumber(selection[source.id]) > 0
-                            );
-                            const currentAmount = selection[source.id] || "";
-
-                            return (
-                              <div
-                                key={source.id}
-                                style={{
-                                  display: "grid",
-                                  gridTemplateColumns: "auto 1fr auto auto",
-                                  alignItems: "center",
-                                  gap: "0.5rem",
-                                  padding: "0.4rem 0.5rem",
-                                  background: isSelected ? "var(--forest-soft)" : "var(--paper)",
-                                  borderRadius: "4px",
-                                  fontSize: "0.85rem",
-                                }}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={isSelected}
-                                  onChange={() => toggleSource(source)}
-                                  style={{ margin: 0 }}
-                                />
-                                <div style={{ minWidth: 0 }}>
-                                  <div
-                                    style={{
-                                      fontWeight: 500,
-                                      whiteSpace: "nowrap",
-                                      overflow: "hidden",
-                                      textOverflow: "ellipsis",
-                                    }}
-                                    title={source.name}
-                                  >
-                                    {source.symbol ? (
-                                      <span style={{ color: "var(--forest)" }}>
-                                        {source.symbol}
-                                      </span>
-                                    ) : (
-                                      source.name
-                                    )}
-                                  </div>
-                                  <div
-                                    className="cell-sub"
-                                    style={{
-                                      whiteSpace: "nowrap",
-                                      overflow: "hidden",
-                                      textOverflow: "ellipsis",
-                                    }}
-                                    title={
-                                      source.symbol
-                                        ? `${source.name} · ${source.institution}`
-                                        : source.institution
-                                    }
-                                  >
-                                    {source.symbol ? source.name : source.institution}
-                                  </div>
-                                </div>
-                                <div
-                                  style={{
-                                    textAlign: "right",
-                                    fontWeight: 600,
-                                    whiteSpace: "nowrap",
-                                    fontSize: "0.8rem",
-                                  }}
-                                >
-                                  {formatBrl(source.current_value)}
-                                </div>
-                                {isSelected && (
-                                  <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    value={currentAmount}
-                                    onChange={(e) => updateAmount(source.id, e.target.value)}
-                                    onBlur={() => {
-                                      const parsed = parseDecimalInput(currentAmount);
-                                      if (parsed !== null) {
-                                        const max = asNumber(source.current_value);
-                                        const clamped = Math.min(
-                                          Math.max(0, asNumber(parsed)),
-                                          max
-                                        );
-                                        updateAmount(source.id, clamped.toFixed(2));
-                                      }
-                                    }}
-                                    onClick={(e) => e.stopPropagation()}
-                                    style={{
-                                      width: "80px",
-                                      padding: "0.25rem 0.4rem",
-                                      borderRadius: "4px",
-                                      border: "1px solid var(--border)",
-                                      textAlign: "right",
-                                      fontSize: "0.8rem",
-                                    }}
-                                    title={`Amount to withdraw (max: ${formatBrl(source.current_value)})`}
-                                  />
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
+        <FundingSourcesPanel
+          groups={filteredGroups}
+          selection={selection}
+          collapsedGroups={collapsedGroups}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onToggleGroup={toggleGroup}
+          onToggleSource={toggleSource}
+          onUpdateAmount={updateAmount}
+          onSelectAllInGroup={selectAllInGroup}
+          onClearGroup={clearGroup}
+          onClearAll={clearAll}
+          selectedCount={selectedCount}
+          selectedTotal={selectedTotal}
+        />
       )}
 
       <dl className="stats">
@@ -598,7 +638,7 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
                   type="button"
                   className="btn"
                   onClick={() =>
-                    onNavigateToStocks(data.stocks_allocation, data.funding_security_symbols || [])
+                    onNavigateToStocks(data.stocks_allocation, data.funding_security_withdrawals || [])
                   }
                 >
                   Go to Stocks with {formatBrl(data.stocks_allocation)}
@@ -755,10 +795,10 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
 
 type StocksContributionViewProps = {
   initialContribution?: string;
-  excludeSymbols?: string[];
+  fundingWithdrawals?: FundingSecurityWithdrawal[];
 };
 
-function StocksContributionView({ initialContribution, excludeSymbols = [] }: StocksContributionViewProps) {
+function StocksContributionView({ initialContribution, fundingWithdrawals = [] }: StocksContributionViewProps) {
   const [mode, setMode] = useState<"buy_only" | "buy_and_sell">("buy_only");
   const [contributionInput, setContributionInput] = useState(initialContribution || "0");
 
@@ -768,22 +808,26 @@ function StocksContributionView({ initialContribution, excludeSymbols = [] }: St
   }, [contributionInput]);
 
   const deferredContribution = useDeferredValue(parsedContribution);
-  const excludeParam = excludeSymbols.join(",");
+  const fundingParam = fundingWithdrawals
+    .map((w) => `${w.symbol}:${w.amount_brl}`)
+    .join(",");
 
   const query = useQuery({
-    queryKey: ["rebalance-stocks", mode, deferredContribution, excludeParam],
+    queryKey: ["rebalance-stocks", mode, deferredContribution, fundingParam],
     queryFn: () =>
       getJson<StockContributionSummary>(
-        `/api/allocation/rebalance/stocks?mode=${mode}&contribution_brl=${encodeURIComponent(deferredContribution)}${excludeParam ? `&exclude_symbols=${encodeURIComponent(excludeParam)}` : ""}`
+        `/api/allocation/rebalance/stocks?mode=${mode}&contribution_brl=${encodeURIComponent(deferredContribution)}${fundingParam ? `&funding_withdrawals=${encodeURIComponent(fundingParam)}` : ""}`
       ),
   });
 
   const data = query.data;
 
+  const fundingSymbols = fundingWithdrawals.map((w) => w.symbol);
   const targetWarning = data && asNumber(data.target_total_pct) !== 1;
   const buyItems = data?.items.filter((item) => item.action === "buy") || [];
   const sellItems = data?.items.filter((item) => item.action === "sell") || [];
   const holdItems = data?.items.filter((item) => item.action === "hold") || [];
+  const fundingItems = data?.items.filter((item) => item.action === "funding") || [];
 
   const hasLeftover = data && asNumber(data.leftover_brl) > 0;
   const hasRemainingGaps = data?.items.some(
@@ -798,9 +842,13 @@ function StocksContributionView({ initialContribution, excludeSymbols = [] }: St
           : "Full rebalance: suggests buys and sells to reach targets, respecting total budget."}
       </p>
 
-      {excludeSymbols.length > 0 && (
-        <p className="preview-note" style={{ color: "var(--warning)" }}>
-          ⚠ Excluding {excludeSymbols.length} security/securities used as funding: {excludeSymbols.join(", ")}
+      {fundingSymbols.length > 0 && (
+        <p className="preview-note" style={{ color: "var(--info, #3b82f6)" }}>
+          ℹ Securities used as funding: {fundingWithdrawals.map((w) => `${w.symbol} (${formatBrl(w.amount_brl)})`).join(", ")}
+          <br />
+          <span style={{ fontSize: "0.9em", opacity: 0.8 }}>
+            Their value is adjusted for the withdrawal. They will not be suggested for buying.
+          </span>
         </p>
       )}
 
@@ -1014,6 +1062,43 @@ function StocksContributionView({ initialContribution, excludeSymbols = [] }: St
         </section>
       )}
 
+      {fundingItems.length > 0 && (
+        <section className="panel">
+          <div className="panel-head">
+            <h2>Used as Funding</h2>
+          </div>
+          <div className="table-wrap">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Stock</th>
+                  <th className="num">Post-Withdrawal Value</th>
+                  <th className="num">Current %</th>
+                  <th className="num">Target %</th>
+                  <th className="num">Gap</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fundingItems.map((item) => (
+                  <tr key={item.id} style={{ background: "var(--paper-3)" }}>
+                    <td>
+                      <div>{item.symbol}</div>
+                      <div className="cell-sub">{item.name}</div>
+                    </td>
+                    <td className="num">{formatBrl(item.current_value_brl)}</td>
+                    <td className="num">{formatPct(item.current_pct)}</td>
+                    <td className="num">{formatPct(item.target_pct)}</td>
+                    <td className="num" style={{ color: asNumber(item.gap_brl) > 0 ? "var(--positive)" : "var(--warning)" }}>
+                      {formatSignedBrl(item.gap_brl)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {holdItems.length > 0 && (
         <section className="panel">
           <div className="panel-head">
@@ -1062,11 +1147,11 @@ function StocksContributionView({ initialContribution, excludeSymbols = [] }: St
 export function RebalancePage() {
   const [view, setView] = useState<"classes" | "stocks">("classes");
   const [stocksContribution, setStocksContribution] = useState<string | undefined>();
-  const [excludeSymbols, setExcludeSymbols] = useState<string[]>([]);
+  const [fundingWithdrawals, setFundingWithdrawals] = useState<FundingSecurityWithdrawal[]>([]);
 
-  function handleNavigateToStocks(amount: string, symbols: string[]) {
+  function handleNavigateToStocks(amount: string, withdrawals: FundingSecurityWithdrawal[]) {
     setStocksContribution(amount);
-    setExcludeSymbols(symbols);
+    setFundingWithdrawals(withdrawals);
     setView("stocks");
   }
 
@@ -1080,7 +1165,7 @@ export function RebalancePage() {
             setView(newView);
             if (newView === "classes") {
               setStocksContribution(undefined);
-              setExcludeSymbols([]);
+              setFundingWithdrawals([]);
             }
           }}
           options={[
@@ -1095,7 +1180,7 @@ export function RebalancePage() {
       ) : (
         <StocksContributionView
           initialContribution={stocksContribution}
-          excludeSymbols={excludeSymbols}
+          fundingWithdrawals={fundingWithdrawals}
         />
       )}
     </>

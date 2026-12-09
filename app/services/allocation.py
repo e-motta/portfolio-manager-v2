@@ -8,6 +8,7 @@ from app.schemas.allocation import (
     AllocationTarget,
     ClassRebalanceItem,
     ClassRebalanceSummary,
+    FundingSecurityWithdrawal,
     FundingSource,
     StockContributionSummary,
     StockSuggestionItem,
@@ -389,7 +390,7 @@ def calculate_class_rebalance(
 
     withdrawals_by_type: dict[UUID, Decimal] = {}
     available_to_deploy = Decimal("0")
-    funding_security_symbols: set[str] = set()
+    funding_security_withdrawals: dict[str, Decimal] = {}
 
     if selected_funding:
         for fs in funding_sources:
@@ -405,7 +406,10 @@ def calculate_class_rebalance(
                         + clamped
                     )
                     if fs.source_type == "security" and fs.symbol:
-                        funding_security_symbols.add(fs.symbol)
+                        funding_security_withdrawals[fs.symbol] = (
+                            funding_security_withdrawals.get(fs.symbol, Decimal("0"))
+                            + clamped
+                        )
 
     post_withdrawal_values: dict[UUID, Decimal] = {}
     for at_id, current in portfolio_values.items():
@@ -562,7 +566,10 @@ def calculate_class_rebalance(
         stocks_allocation=round_decimal(stocks_allocation, 2),
         unallocated=round_decimal(unallocated, 2),
         total_allocated=round_decimal(total_allocated, 2),
-        funding_security_symbols=sorted(funding_security_symbols),
+        funding_security_withdrawals=[
+            FundingSecurityWithdrawal(symbol=sym, amount_brl=round_decimal(amt, 2))
+            for sym, amt in sorted(funding_security_withdrawals.items())
+        ],
     )
 
 
@@ -574,7 +581,7 @@ def calculate_stock_contribution(
     contribution_usd: Decimal,
     usd_brl_rate: Decimal,
     mode: SuggestionMode = SuggestionMode.BUY_ONLY,
-    exclude_symbols: set[str] | None = None,
+    funding_withdrawals_brl: dict[str, Decimal] | None = None,
 ) -> StockContributionSummary:
     """Calculate stock contribution suggestions.
 
@@ -590,17 +597,33 @@ def calculate_stock_contribution(
         contribution_usd: Amount to contribute in USD.
         usd_brl_rate: Exchange rate for USD to BRL.
         mode: buy_only or buy_and_sell.
-        exclude_symbols: Securities to exclude (e.g., those used as funding sources).
+        funding_withdrawals_brl: Map of symbol -> BRL amount being withdrawn as funding.
+            These securities are kept in the target set (maintaining 100% target sum)
+            but their current value is reduced by the withdrawal amount. They are
+            never suggested for buying since we're already withdrawing from them.
     """
-    if exclude_symbols:
-        consolidated = [c for c in consolidated if c.symbol not in exclude_symbols]
+    funding_symbols: set[str] = set()
+    if funding_withdrawals_brl:
+        funding_symbols = set(funding_withdrawals_brl.keys())
+
+    total_funding_withdrawal_brl = sum(
+        (funding_withdrawals_brl.get(c.symbol, Decimal("0")) for c in consolidated),
+        start=Decimal("0"),
+    ) if funding_withdrawals_brl else Decimal("0")
+    total_funding_withdrawal_usd = (
+        total_funding_withdrawal_brl / usd_brl_rate
+        if usd_brl_rate > 0
+        else Decimal("0")
+    )
+
     bucket_value_usd = sum(
         (item.current_value_usd for item in consolidated),
         start=Decimal("0"),
     )
+    post_withdrawal_bucket_usd = bucket_value_usd - total_funding_withdrawal_usd
     bucket_value_brl = bucket_value_usd * usd_brl_rate
 
-    future_bucket_usd = bucket_value_usd + contribution_usd
+    future_bucket_usd = post_withdrawal_bucket_usd + contribution_usd
     contribution_brl = contribution_usd * usd_brl_rate
 
     target_total = sum(
@@ -611,27 +634,39 @@ def calculate_stock_contribution(
     items: list[StockSuggestionItem] = []
 
     for item in consolidated:
-        current_value_usd = item.current_value_usd
-        current_value_brl = item.current_value_brl
+        withdrawal_brl = (
+            funding_withdrawals_brl.get(item.symbol, Decimal("0"))
+            if funding_withdrawals_brl
+            else Decimal("0")
+        )
+        withdrawal_usd = withdrawal_brl / usd_brl_rate if usd_brl_rate > 0 else Decimal("0")
+
+        original_value_usd = item.current_value_usd
+        original_value_brl = item.current_value_brl
+        adjusted_value_usd = max(Decimal("0"), original_value_usd - withdrawal_usd)
+        adjusted_value_brl = max(Decimal("0"), original_value_brl - withdrawal_brl)
+
         current_pct = (
-            round_decimal(current_value_usd / bucket_value_usd, 4)
-            if bucket_value_usd > 0
+            round_decimal(adjusted_value_usd / post_withdrawal_bucket_usd, 4)
+            if post_withdrawal_bucket_usd > 0
             else Decimal("0")
         )
 
         ideal_value_usd = round_decimal(future_bucket_usd * item.target_pct, 2)
-        gap_usd = round_decimal(ideal_value_usd - current_value_usd, 2)
+        gap_usd = round_decimal(ideal_value_usd - adjusted_value_usd, 2)
         gap_brl = round_decimal(gap_usd * usd_brl_rate, 2)
 
         price_usd = item.current_price_usd if item.current_price_usd > 0 else None
+
+        is_funding_source = item.symbol in funding_symbols
 
         items.append(
             StockSuggestionItem(
                 id=item.symbol_target_id,
                 symbol=item.symbol,
                 name=item.name,
-                current_value_usd=round_decimal(current_value_usd, 2),
-                current_value_brl=round_decimal(current_value_brl, 2),
+                current_value_usd=round_decimal(adjusted_value_usd, 2),
+                current_value_brl=round_decimal(adjusted_value_brl, 2),
                 current_pct=current_pct,
                 target_pct=round_decimal(item.target_pct, 4),
                 ideal_value_usd=ideal_value_usd,
@@ -641,13 +676,15 @@ def calculate_stock_contribution(
                 suggested_amount_usd=Decimal("0"),
                 suggested_amount_brl=Decimal("0"),
                 current_price_usd=price_usd,
-                action="hold",
+                action="funding" if is_funding_source else "hold",
             )
         )
 
     if mode == SuggestionMode.BUY_AND_SELL:
         total_sell_usd = Decimal("0")
         for item in items:
+            if item.action == "funding":
+                continue
             if item.gap_usd < 0 and item.current_price_usd:
                 shares_to_sell = round_decimal(abs(item.gap_usd) / item.current_price_usd, 6)
                 if shares_to_sell >= FRACTIONAL_THRESHOLD:
@@ -664,7 +701,7 @@ def calculate_stock_contribution(
                 total_sell_usd += abs(item.gap_usd)
 
         budget_usd = contribution_usd + total_sell_usd
-        buy_items = [i for i in items if i.gap_usd > 0]
+        buy_items = [i for i in items if i.gap_usd > 0 and i.action != "funding"]
         buy_items.sort(key=lambda x: -x.gap_usd)
 
         remaining_budget = budget_usd
@@ -690,7 +727,7 @@ def calculate_stock_contribution(
                     remaining_budget -= buy_amount
 
     elif mode == SuggestionMode.BUY_ONLY:
-        buy_items = [(i, i.gap_usd) for i in items if i.gap_usd > 0]
+        buy_items = [(i, i.gap_usd) for i in items if i.gap_usd > 0 and i.action != "funding"]
         buy_items.sort(key=lambda x: -x[1])
 
         remaining_budget = contribution_usd
@@ -719,7 +756,7 @@ def calculate_stock_contribution(
             item.suggested_amount_brl = round_decimal(amount * usd_brl_rate, 2)
             item.action = "buy"
 
-    items.sort(key=lambda x: (x.action == "hold", x.action == "sell", -x.gap_usd))
+    items.sort(key=lambda x: (x.action == "funding", x.action == "hold", x.action == "sell", -x.gap_usd))
 
     total_buy_usd = sum(
         item.suggested_amount_usd for item in items if item.suggested_amount_usd > 0
