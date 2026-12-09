@@ -73,32 +73,32 @@ describe("RebalancePage", () => {
     render(<RebalancePage />, { wrapper: createWrapper() });
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Classes de ativos/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Asset Classes/i })).toBeInTheDocument();
     });
   });
 
   it("switches to stocks view when clicking the toggle", async () => {
     render(<RebalancePage />, { wrapper: createWrapper() });
 
-    const stocksButton = screen.getByRole("button", { name: /Ações/i });
+    const stocksButton = screen.getByRole("button", { name: /Stocks/i });
     fireEvent.click(stocksButton);
 
     await waitFor(() => {
-      expect(screen.getByText(/Valor a aportar/i)).toBeInTheDocument();
+      expect(screen.getByText(/Contribution Amount/i)).toBeInTheDocument();
     });
   });
 
   it("allows typing contribution amount in stocks view", async () => {
     render(<RebalancePage />, { wrapper: createWrapper() });
 
-    const stocksButton = screen.getByRole("button", { name: /Ações/i });
+    const stocksButton = screen.getByRole("button", { name: /Stocks/i });
     fireEvent.click(stocksButton);
 
     await waitFor(() => {
-      expect(screen.getByLabelText(/Valor a aportar/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Contribution Amount/i)).toBeInTheDocument();
     });
 
-    const contributionInput = screen.getByLabelText(/Valor a aportar/i);
+    const contributionInput = screen.getByLabelText(/Contribution Amount/i);
     
     fireEvent.change(contributionInput, { target: { value: "1000" } });
     expect(contributionInput).toHaveValue("1000");
@@ -107,14 +107,14 @@ describe("RebalancePage", () => {
   it("formats contribution value on blur", async () => {
     render(<RebalancePage />, { wrapper: createWrapper() });
 
-    const stocksButton = screen.getByRole("button", { name: /Ações/i });
+    const stocksButton = screen.getByRole("button", { name: /Stocks/i });
     fireEvent.click(stocksButton);
 
     await waitFor(() => {
-      expect(screen.getByLabelText(/Valor a aportar/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Contribution Amount/i)).toBeInTheDocument();
     });
 
-    const contributionInput = screen.getByLabelText(/Valor a aportar/i);
+    const contributionInput = screen.getByLabelText(/Contribution Amount/i);
     
     fireEvent.change(contributionInput, { target: { value: "12,5" } });
     expect(contributionInput).toHaveValue("12,5");
@@ -126,14 +126,14 @@ describe("RebalancePage", () => {
   it("handles pt-BR thousands input: 1.234,56", async () => {
     render(<RebalancePage />, { wrapper: createWrapper() });
 
-    const stocksButton = screen.getByRole("button", { name: /Ações/i });
+    const stocksButton = screen.getByRole("button", { name: /Stocks/i });
     fireEvent.click(stocksButton);
 
     await waitFor(() => {
-      expect(screen.getByLabelText(/Valor a aportar/i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Contribution Amount/i)).toBeInTheDocument();
     });
 
-    const contributionInput = screen.getByLabelText(/Valor a aportar/i);
+    const contributionInput = screen.getByLabelText(/Contribution Amount/i);
     
     fireEvent.change(contributionInput, { target: { value: "1.234,56" } });
     fireEvent.blur(contributionInput);
@@ -160,11 +160,14 @@ describe("RebalancePage", () => {
           current_value: "5000.00",
           selected: false,
           amount_to_withdraw: "0.00",
+          source_type: "investment",
+          symbol: null,
         },
       ],
       available_to_deploy: "0.00",
       allocation_targets: [],
       stocks_allocation: "0.00",
+      funding_security_symbols: [],
     };
 
     mockGetJson.mockImplementation((path: string) => {
@@ -207,14 +210,14 @@ describe("RebalancePage", () => {
   it("toggles buy_only and buy_and_sell modes in stocks view", async () => {
     render(<RebalancePage />, { wrapper: createWrapper() });
 
-    const stocksButton = screen.getByRole("button", { name: /Ações/i });
+    const stocksButton = screen.getByRole("button", { name: /Stocks/i });
     fireEvent.click(stocksButton);
 
     await waitFor(() => {
-      expect(screen.getByText(/Apenas comprar/i)).toBeInTheDocument();
+      expect(screen.getByText(/Buy Only/i)).toBeInTheDocument();
     });
 
-    const buyAndSellButton = screen.getByRole("button", { name: /Comprar e vender/i });
+    const buyAndSellButton = screen.getByRole("button", { name: /Buy and Sell/i });
     fireEvent.click(buyAndSellButton);
 
     await waitFor(() => {
@@ -243,11 +246,14 @@ describe("RebalancePage", () => {
           current_value: "5000.00",
           selected: false,
           amount_to_withdraw: "0.00",
+          source_type: "investment",
+          symbol: null,
         },
       ],
       available_to_deploy: "0.00",
       allocation_targets: [],
       stocks_allocation: "0.00",
+      funding_security_symbols: [],
     };
 
     const selectedClassesData = {
@@ -285,6 +291,8 @@ describe("RebalancePage", () => {
           current_value: "5000.00",
           selected: true,
           amount_to_withdraw: "5000.00",
+          source_type: "investment",
+          symbol: null,
         },
       ],
       available_to_deploy: "5000.00",
@@ -297,10 +305,11 @@ describe("RebalancePage", () => {
         },
       ],
       stocks_allocation: "5000.00",
+      funding_security_symbols: [],
     };
 
     mockGetJson.mockImplementation((path: string) => {
-      if (path.includes("/api/allocation/rebalance/classes") && path.includes("funding_ids")) {
+      if (path.includes("/api/allocation/rebalance/classes") && path.includes("funding=")) {
         return Promise.resolve(selectedClassesData);
       }
       if (path.includes("/api/allocation/rebalance/classes")) {
@@ -335,11 +344,15 @@ describe("RebalancePage", () => {
       expect(screen.getByText("Conta Corrente")).toBeInTheDocument();
     }, { timeout: 3000 });
 
-    const checkbox = screen.getByRole("checkbox");
-    fireEvent.click(checkbox);
+    // Find the checkbox within the funding row containing "Conta Corrente"
+    const contaCorrenteRow = screen.getByText("Conta Corrente").closest(".funding-row");
+    expect(contaCorrenteRow).toBeInTheDocument();
+    const checkbox = contaCorrenteRow!.querySelector('input[type="checkbox"]');
+    expect(checkbox).toBeInTheDocument();
+    fireEvent.click(checkbox!);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: /Onde colocar/i })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: /Where to Allocate/i })).toBeInTheDocument();
     }, { timeout: 3000 });
   });
 
@@ -370,11 +383,11 @@ describe("RebalancePage", () => {
 
     render(<RebalancePage />, { wrapper: createWrapper() });
 
-    const stocksButton = screen.getByRole("button", { name: /Ações/i });
+    const stocksButton = screen.getByRole("button", { name: /Stocks/i });
     fireEvent.click(stocksButton);
 
     await waitFor(() => {
-      expect(screen.getByText(/Sobra:/i)).toBeInTheDocument();
+      expect(screen.getByText(/Leftover:/i)).toBeInTheDocument();
     });
   });
 });

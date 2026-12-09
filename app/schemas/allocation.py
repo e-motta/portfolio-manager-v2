@@ -34,7 +34,11 @@ class SecuritySuggestionRequest(BaseModel):
 
 
 class FundingSource(BaseModel):
-    """An investment that can serve as a source of funds for rebalancing."""
+    """An asset that can serve as a source of funds for rebalancing.
+
+    Includes both manual investments (Other Investments) and exchange-traded
+    securities (stocks, ETFs, FIIs, etc.).
+    """
     id: UUID
     name: str
     institution: str
@@ -44,6 +48,8 @@ class FundingSource(BaseModel):
     current_value: Decimal
     selected: bool = False
     amount_to_withdraw: Decimal = Decimal("0")
+    source_type: str = "investment"  # "investment" or "security"
+    symbol: str | None = None  # Only for securities
 
 
 class ClassRebalanceItem(BaseModel):
@@ -72,6 +78,12 @@ class AllocationTarget(BaseModel):
     post_move_over_under: Decimal
 
 
+class FundingSecurityWithdrawal(BaseModel):
+    """A security being used as a funding source with its withdrawal amount."""
+    symbol: str
+    amount_brl: Decimal
+
+
 class ClassRebalanceSummary(BaseModel):
     """Summary of asset class rebalance."""
     total_value: Decimal
@@ -86,6 +98,7 @@ class ClassRebalanceSummary(BaseModel):
     stocks_allocation: Decimal
     unallocated: Decimal = Decimal("0")
     total_allocated: Decimal = Decimal("0")
+    funding_security_withdrawals: list[FundingSecurityWithdrawal] = []
 
 
 class StockSuggestionItem(BaseModel):
@@ -100,7 +113,7 @@ class StockSuggestionItem(BaseModel):
     ideal_value_usd: Decimal
     gap_usd: Decimal
     gap_brl: Decimal
-    suggested_shares: int | None
+    suggested_shares: Decimal | None
     suggested_amount_usd: Decimal
     suggested_amount_brl: Decimal
     current_price_usd: Decimal | None
