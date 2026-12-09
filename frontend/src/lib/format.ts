@@ -128,6 +128,16 @@ export function formatSignedBrl(value: unknown): string {
   return formatted;
 }
 
+const brlInputFormatter = new Intl.NumberFormat("pt-BR", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+export function formatBrlInput(value: unknown): string {
+  const amount = asNumber(value);
+  return brlInputFormatter.format(amount);
+}
+
 export function formatPct(value: unknown, digits = 1): string {
   const amount = asOptionalNumber(value);
   if (amount === null) return "—";

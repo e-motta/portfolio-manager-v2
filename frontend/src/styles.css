@@ -1947,15 +1947,29 @@ input[aria-invalid="true"]:focus-visible {
   color: var(--muted);
 }
 
-.funding-group__meta {
-  font-size: 0.75rem;
-  color: var(--muted);
-  text-align: right;
+.funding-group__selected {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.5rem;
+  background: var(--forest-soft);
+  border-radius: 4px;
+  font-size: 0.85rem;
 }
 
-.funding-group__meta strong {
+.funding-group__selected-count {
+  font-weight: 700;
   color: var(--forest);
-  font-weight: 600;
+  background: #fff;
+  border-radius: 3px;
+  padding: 0.1rem 0.35rem;
+  font-size: 0.75rem;
+}
+
+.funding-group__selected-amount {
+  color: var(--forest-deep);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .funding-group__total {
@@ -1964,6 +1978,7 @@ input[aria-invalid="true"]:focus-visible {
   font-variant-numeric: tabular-nums;
   text-align: right;
   min-width: 6rem;
+  color: var(--muted);
 }
 
 .funding-group__items {
@@ -2100,22 +2115,46 @@ input[aria-invalid="true"]:focus-visible {
     padding: 0.6rem 0.75rem;
   }
 
-  .funding-group__meta {
+  .funding-group__selected {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.15rem;
+    padding: 0.2rem 0.4rem;
+  }
+
+  .funding-group__selected-count {
     display: none;
   }
 
+  .funding-group__selected-amount {
+    font-size: 0.78rem;
+  }
+
   .funding-row {
-    grid-template-columns: auto 1fr;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 0.5rem;
     padding: 0.6rem 0.75rem;
   }
 
+  .funding-row > input[type="checkbox"] {
+    flex-shrink: 0;
+  }
+
+  .funding-row__info {
+    flex: 1;
+    min-width: 0;
+  }
+
   .funding-row__value {
-    display: none;
+    flex-shrink: 0;
+    font-size: 0.82rem;
+    min-width: auto;
   }
 
   .funding-row__input {
-    grid-column: 1 / -1;
+    width: 100%;
     margin-top: 0.25rem;
     min-width: 0;
   }

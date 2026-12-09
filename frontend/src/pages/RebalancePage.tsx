@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { useDeferredValue, useMemo, useState, useCallback, useRef, useLayoutEffect } from "react";
+import { useQuery, keepPreviousData } from "@tanstack/react-query";
+import { useDeferredValue, useMemo, useState, useCallback, useRef, useEffect } from "react";
 import { getJson } from "../api/client";
 import { ComparisonChart } from "../components/ComparisonChart";
 import { EmptyState } from "../components/EmptyState";
@@ -7,6 +7,7 @@ import { Segmented } from "../components/Segmented";
 import {
   asNumber,
   formatBrl,
+  formatBrlInput,
   formatPct,
   formatSignedBrl,
   formatUsd,
@@ -167,6 +168,113 @@ type FundingSourcesPanelProps = {
   selectedTotal: number;
 };
 
+type AmountInputProps = {
+  sourceId: string;
+  value: string;
+  maxValue: number;
+  onUpdate: (id: string, value: string) => void;
+  onRemove: () => void;
+};
+
+function AmountInput({ sourceId, value, maxValue, onUpdate, onRemove }: AmountInputProps) {
+  const [localValue, setLocalValue] = useState(() => formatBrlInput(value));
+  const [hasError, setHasError] = useState(false);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    setLocalValue(formatBrlInput(value));
+  }, [value]);
+
+  const validateAndUpdate = useCallback(
+    (newValue: string) => {
+      const parsed = parseDecimalInput(newValue);
+      if (parsed !== null) {
+        const numValue = asNumber(parsed);
+        if (numValue < 0 || numValue > maxValue) {
+          setHasError(true);
+          return;
+        }
+        setHasError(false);
+        onUpdate(sourceId, parsed);
+      }
+    },
+    [sourceId, maxValue, onUpdate]
+  );
+
+  const handleChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const newValue = e.target.value;
+      setLocalValue(newValue);
+
+      const parsed = parseDecimalInput(newValue);
+      if (parsed !== null) {
+        const numValue = asNumber(parsed);
+        setHasError(numValue < 0 || numValue > maxValue);
+      }
+
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      debounceRef.current = setTimeout(() => {
+        validateAndUpdate(newValue);
+      }, 400);
+    },
+    [maxValue, validateAndUpdate]
+  );
+
+  const handleBlur = useCallback(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    const parsed = parseDecimalInput(localValue);
+    if (parsed !== null) {
+      const numValue = asNumber(parsed);
+      const clamped = Math.min(Math.max(0, numValue), maxValue);
+      setLocalValue(formatBrlInput(clamped));
+      setHasError(false);
+      onUpdate(sourceId, clamped.toFixed(2));
+    } else {
+      setLocalValue(formatBrlInput(value));
+      setHasError(false);
+    }
+  }, [localValue, maxValue, sourceId, value, onUpdate]);
+
+  const handleMax = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      setLocalValue(formatBrlInput(maxValue));
+      setHasError(false);
+      onUpdate(sourceId, maxValue.toFixed(2));
+    },
+    [sourceId, maxValue, onUpdate]
+  );
+
+  const handleRemove = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      onRemove();
+    },
+    [onRemove]
+  );
+
+  return (
+    <div className="funding-row__input">
+      <input
+        type="text"
+        inputMode="decimal"
+        value={localValue}
+        className={hasError ? "has-error" : ""}
+        onChange={handleChange}
+        onBlur={handleBlur}
+        onClick={(e) => e.stopPropagation()}
+        title={`Amount (max: ${formatBrl(maxValue)})`}
+      />
+      <button type="button" className="btn-quick" onClick={handleMax} title="Use full amount">
+        Max
+      </button>
+      <button type="button" className="btn-quick" onClick={handleRemove} title="Remove">
+        ✕
+      </button>
+    </div>
+  );
+}
+
 function FundingSourcesPanel({
   groups,
   selection,
@@ -182,50 +290,6 @@ function FundingSourcesPanel({
   selectedCount,
   selectedTotal,
 }: FundingSourcesPanelProps) {
-  const listRef = useRef<HTMLDivElement>(null);
-  const scrollPosRef = useRef(0);
-  const isUserInteraction = useRef(false);
-
-  // Save scroll position before any state change
-  const saveScrollPosition = useCallback(() => {
-    if (listRef.current) {
-      scrollPosRef.current = listRef.current.scrollTop;
-      isUserInteraction.current = true;
-    }
-  }, []);
-
-  // Restore scroll position after render
-  useLayoutEffect(() => {
-    if (isUserInteraction.current && listRef.current) {
-      listRef.current.scrollTop = scrollPosRef.current;
-      isUserInteraction.current = false;
-    }
-  });
-
-  const handleToggleSource = useCallback(
-    (source: FundingSource) => {
-      saveScrollPosition();
-      onToggleSource(source);
-    },
-    [saveScrollPosition, onToggleSource]
-  );
-
-  const handleUpdateAmount = useCallback(
-    (id: string, value: string) => {
-      saveScrollPosition();
-      onUpdateAmount(id, value);
-    },
-    [saveScrollPosition, onUpdateAmount]
-  );
-
-  const handleToggleGroup = useCallback(
-    (slug: string) => {
-      saveScrollPosition();
-      onToggleGroup(slug);
-    },
-    [saveScrollPosition, onToggleGroup]
-  );
-
   const hasSelection = selectedCount > 0;
 
   if (groups.length === 0 && searchQuery) {
@@ -277,7 +341,7 @@ function FundingSourcesPanel({
         )}
       </div>
 
-      <div className="funding-list" ref={listRef}>
+      <div className="funding-list">
         {groups.map((group) => {
           const isCollapsed = collapsedGroups.has(group.groupSlug);
           const groupSelectedCount = group.sources.filter(
@@ -292,7 +356,6 @@ function FundingSourcesPanel({
 
           const handleGroupCheckboxClick = (e: React.MouseEvent) => {
             e.stopPropagation();
-            saveScrollPosition();
             if (allSelected || someSelected) {
               onClearGroup(group.sources);
             } else {
@@ -304,7 +367,7 @@ function FundingSourcesPanel({
             <div key={group.groupSlug} className="funding-group">
               <div
                 className="funding-group__header"
-                onClick={() => handleToggleGroup(group.groupSlug)}
+                onClick={() => onToggleGroup(group.groupSlug)}
               >
                 <input
                   type="checkbox"
@@ -321,11 +384,16 @@ function FundingSourcesPanel({
                   </span>
                 </div>
                 {groupSelectedCount > 0 && (
-                  <div className="funding-group__meta">
-                    <strong>{groupSelectedCount}</strong> · {formatBrl(groupSelectedTotal)}
+                  <div className="funding-group__selected">
+                    <span className="funding-group__selected-count">{groupSelectedCount}</span>
+                    <span className="funding-group__selected-amount">
+                      {formatBrl(groupSelectedTotal)} of {formatBrl(group.totalValue)}
+                    </span>
                   </div>
                 )}
-                <div className="funding-group__total">{formatBrl(group.totalValue)}</div>
+                {groupSelectedCount === 0 && (
+                  <div className="funding-group__total">{formatBrl(group.totalValue)}</div>
+                )}
               </div>
 
               {!isCollapsed && (
@@ -336,8 +404,6 @@ function FundingSourcesPanel({
                     );
                     const currentAmount = selection[source.id] || "";
                     const maxValue = asNumber(source.current_value);
-                    const currentValue = asNumber(currentAmount);
-                    const hasError = isSelected && (currentValue < 0 || currentValue > maxValue);
 
                     return (
                       <div
@@ -347,7 +413,7 @@ function FundingSourcesPanel({
                         <input
                           type="checkbox"
                           checked={isSelected}
-                          onChange={() => handleToggleSource(source)}
+                          onChange={() => onToggleSource(source)}
                         />
                         <div className="funding-row__info">
                           <div className="funding-row__name" title={source.name}>
@@ -366,50 +432,14 @@ function FundingSourcesPanel({
                           </div>
                         </div>
                         <div className="funding-row__value">{formatBrl(source.current_value)}</div>
-                        {isSelected ? (
-                          <div className="funding-row__input">
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              value={currentAmount}
-                              className={hasError ? "has-error" : ""}
-                              onChange={(e) => handleUpdateAmount(source.id, e.target.value)}
-                              onBlur={() => {
-                                const parsed = parseDecimalInput(currentAmount);
-                                if (parsed !== null) {
-                                  const clamped = Math.min(Math.max(0, asNumber(parsed)), maxValue);
-                                  handleUpdateAmount(source.id, clamped.toFixed(2));
-                                }
-                              }}
-                              onClick={(e) => e.stopPropagation()}
-                              title={`Amount (max: ${formatBrl(source.current_value)})`}
-                            />
-                            <button
-                              type="button"
-                              className="btn-quick"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleUpdateAmount(source.id, source.current_value);
-                              }}
-                              title="Use full amount"
-                            >
-                              Max
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-quick"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                saveScrollPosition();
-                                onToggleSource(source);
-                              }}
-                              title="Remove from selection"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        ) : (
-                          <div style={{ minWidth: "11rem" }} />
+                        {isSelected && (
+                          <AmountInput
+                            sourceId={source.id}
+                            value={currentAmount}
+                            maxValue={maxValue}
+                            onUpdate={onUpdateAmount}
+                            onRemove={() => onToggleSource(source)}
+                          />
                         )}
                       </div>
                     );
@@ -441,6 +471,7 @@ function ClassRebalanceView({ onNavigateToStocks }: ClassRebalanceViewProps) {
       getJson<ClassRebalanceSummary>(
         `/api/allocation/rebalance/classes${fundingParam ? `?funding=${encodeURIComponent(fundingParam)}` : ""}`
       ),
+    placeholderData: keepPreviousData,
   });
 
   const data = query.data;
