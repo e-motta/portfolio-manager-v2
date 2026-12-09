@@ -179,7 +179,7 @@ PAYMENT_ACCOUNT_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 ASSET_TYPE_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("poupança", "poupanca", "savings", "cash", "caixinha"), "cash"),
+    (("poupança", "poupanca", "savings", "cash"), "cash"),
     (("cdb", "lci", "lca", "tesouro", "debenture", "debênture", "fixed", "renda fixa"), "bonds"),
     (("crypto", "bitcoin", "ethereum"), "crypto"),
     (("fii", "real estate", "imóvel", "imovel", "fundo imobiliário"), "real-estate"),

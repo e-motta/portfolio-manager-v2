@@ -160,11 +160,14 @@ describe("RebalancePage", () => {
           current_value: "5000.00",
           selected: false,
           amount_to_withdraw: "0.00",
+          source_type: "investment",
+          symbol: null,
         },
       ],
       available_to_deploy: "0.00",
       allocation_targets: [],
       stocks_allocation: "0.00",
+      funding_security_symbols: [],
     };
 
     mockGetJson.mockImplementation((path: string) => {
@@ -243,11 +246,14 @@ describe("RebalancePage", () => {
           current_value: "5000.00",
           selected: false,
           amount_to_withdraw: "0.00",
+          source_type: "investment",
+          symbol: null,
         },
       ],
       available_to_deploy: "0.00",
       allocation_targets: [],
       stocks_allocation: "0.00",
+      funding_security_symbols: [],
     };
 
     const selectedClassesData = {
@@ -285,6 +291,8 @@ describe("RebalancePage", () => {
           current_value: "5000.00",
           selected: true,
           amount_to_withdraw: "5000.00",
+          source_type: "investment",
+          symbol: null,
         },
       ],
       available_to_deploy: "5000.00",
@@ -297,10 +305,11 @@ describe("RebalancePage", () => {
         },
       ],
       stocks_allocation: "5000.00",
+      funding_security_symbols: [],
     };
 
     mockGetJson.mockImplementation((path: string) => {
-      if (path.includes("/api/allocation/rebalance/classes") && path.includes("funding_ids")) {
+      if (path.includes("/api/allocation/rebalance/classes") && path.includes("funding=")) {
         return Promise.resolve(selectedClassesData);
       }
       if (path.includes("/api/allocation/rebalance/classes")) {

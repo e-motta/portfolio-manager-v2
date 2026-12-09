@@ -298,22 +298,19 @@ def validate_symbol_targets(
 def build_funding_sources(
     asset_types: list[AssetType],
     investments: list[Investment],
-    funding_slugs: tuple[str, ...] = ("cash", "bonds"),
+    consolidated_securities: list["ConsolidatedSecurity"] | None = None,
 ) -> list[FundingSource]:
-    """Build list of investments that can serve as funding sources.
+    """Build list of all assets that can serve as funding sources.
 
-    By default, includes positions from Cash and Bonds (Renda Fixa) asset types.
+    Includes ALL manual investments (Other Investments of any class) AND all
+    exchange-traded securities (stocks, ETFs, FIIs, etc.). Any asset with
+    positive value can be a funding source.
     """
     type_map = {at.id: at for at in asset_types}
-    fundable_type_ids = {
-        at.id for at in asset_types
-        if at.slug in funding_slugs and not at.is_exchange_traded
-    }
 
     sources: list[FundingSource] = []
+
     for inv in investments:
-        if inv.asset_type_id not in fundable_type_ids:
-            continue
         if inv.current_value <= 0:
             continue
         at = type_map.get(inv.asset_type_id)
@@ -329,21 +326,54 @@ def build_funding_sources(
                 asset_type_slug=at.slug,
                 current_value=inv.current_value,
                 selected=False,
+                source_type="investment",
             )
         )
-    return sorted(sources, key=lambda x: (-x.current_value, x.institution, x.name))
+
+    if consolidated_securities:
+        exchange_type = next(
+            (at for at in asset_types if at.is_exchange_traded), None
+        )
+        if exchange_type:
+            for sec in consolidated_securities:
+                if sec.current_value_brl <= 0:
+                    continue
+                sources.append(
+                    FundingSource(
+                        id=sec.symbol_target_id,
+                        name=sec.name,
+                        institution=sec.symbol,
+                        asset_type_id=exchange_type.id,
+                        asset_type_name=exchange_type.name,
+                        asset_type_slug=exchange_type.slug,
+                        current_value=sec.current_value_brl,
+                        selected=False,
+                        source_type="security",
+                        symbol=sec.symbol,
+                    )
+                )
+
+    return sorted(sources, key=lambda x: (-x.current_value, x.asset_type_name, x.name))
 
 
 def calculate_class_rebalance(
     asset_types: list[AssetType],
     investments: list[Investment],
-    selected_funding_ids: list[UUID] | None = None,
+    selected_funding: dict[UUID, Decimal] | None = None,
+    consolidated_securities: list["ConsolidatedSecurity"] | None = None,
 ) -> ClassRebalanceSummary:
     """Calculate class-level rebalance summary.
 
     Shows current vs target allocation for each asset class, with over/under indication.
-    When funding sources are selected, computes the post-move state (after withdrawing
-    from Cash/Renda Fixa) and distributes available funds to under-target classes.
+    When funding sources are selected with amounts, computes the post-move state and
+    distributes available funds to under-target classes.
+
+    Args:
+        asset_types: All asset types in the portfolio.
+        investments: All manual investments (Other Investments).
+        selected_funding: Map of funding source ID to amount to withdraw.
+            Amounts are validated to be 0 <= amount <= current_value.
+        consolidated_securities: All exchange-traded securities for funding.
 
     Allocation is done largest-gap-first. Source classes can receive money back up to
     their target. Any unallocated remainder is reported separately.
@@ -355,22 +385,27 @@ def calculate_class_rebalance(
 
     total_value = sum(portfolio_values.values(), start=Decimal("0"))
 
-    funding_sources = build_funding_sources(asset_types, investments)
+    funding_sources = build_funding_sources(asset_types, investments, consolidated_securities)
 
     withdrawals_by_type: dict[UUID, Decimal] = {}
     available_to_deploy = Decimal("0")
+    funding_security_symbols: set[str] = set()
 
-    if selected_funding_ids:
-        selected_set = set(selected_funding_ids)
+    if selected_funding:
         for fs in funding_sources:
-            if fs.id in selected_set:
-                fs.selected = True
-                fs.amount_to_withdraw = fs.current_value
-                available_to_deploy += fs.current_value
-                withdrawals_by_type[fs.asset_type_id] = (
-                    withdrawals_by_type.get(fs.asset_type_id, Decimal("0"))
-                    + fs.current_value
-                )
+            if fs.id in selected_funding:
+                amount = selected_funding[fs.id]
+                clamped = max(Decimal("0"), min(amount, fs.current_value))
+                if clamped > 0:
+                    fs.selected = True
+                    fs.amount_to_withdraw = round_decimal(clamped, 2)
+                    available_to_deploy += clamped
+                    withdrawals_by_type[fs.asset_type_id] = (
+                        withdrawals_by_type.get(fs.asset_type_id, Decimal("0"))
+                        + clamped
+                    )
+                    if fs.source_type == "security" and fs.symbol:
+                        funding_security_symbols.add(fs.symbol)
 
     post_withdrawal_values: dict[UUID, Decimal] = {}
     for at_id, current in portfolio_values.items():
@@ -465,7 +500,7 @@ def calculate_class_rebalance(
         )
 
     for item in items:
-        if not selected_funding_ids:
+        if not selected_funding:
             continue
 
         at = type_map.get(item.id)
@@ -527,7 +562,11 @@ def calculate_class_rebalance(
         stocks_allocation=round_decimal(stocks_allocation, 2),
         unallocated=round_decimal(unallocated, 2),
         total_allocated=round_decimal(total_allocated, 2),
+        funding_security_symbols=sorted(funding_security_symbols),
     )
+
+
+FRACTIONAL_THRESHOLD = Decimal("0.001")
 
 
 def calculate_stock_contribution(
@@ -535,13 +574,26 @@ def calculate_stock_contribution(
     contribution_usd: Decimal,
     usd_brl_rate: Decimal,
     mode: SuggestionMode = SuggestionMode.BUY_ONLY,
+    exclude_symbols: set[str] | None = None,
 ) -> StockContributionSummary:
     """Calculate stock contribution suggestions.
 
-    Distributes available funds across underweight positions, suggesting whole shares
-    where prices are known. In buy_and_sell mode, also suggests selling overweight positions
-    while respecting the net budget (contribution + proceeds from sells).
+    Distributes available funds across underweight positions, suggesting fractional
+    shares (up to 6 decimal places) where prices are known. Shares below 0.001 are
+    treated as rounding noise and zeroed out.
+
+    In buy_and_sell mode, also suggests selling overweight positions while respecting
+    the net budget (contribution + proceeds from sells).
+
+    Args:
+        consolidated: List of consolidated securities to rebalance.
+        contribution_usd: Amount to contribute in USD.
+        usd_brl_rate: Exchange rate for USD to BRL.
+        mode: buy_only or buy_and_sell.
+        exclude_symbols: Securities to exclude (e.g., those used as funding sources).
     """
+    if exclude_symbols:
+        consolidated = [c for c in consolidated if c.symbol not in exclude_symbols]
     bucket_value_usd = sum(
         (item.current_value_usd for item in consolidated),
         start=Decimal("0"),
@@ -598,7 +650,7 @@ def calculate_stock_contribution(
         for item in items:
             if item.gap_usd < 0 and item.current_price_usd:
                 shares_to_sell = round_decimal(abs(item.gap_usd) / item.current_price_usd, 6)
-                if shares_to_sell > 0:
+                if shares_to_sell >= FRACTIONAL_THRESHOLD:
                     sell_amount = round_decimal(shares_to_sell * item.current_price_usd, 2)
                     item.suggested_shares = -shares_to_sell
                     item.suggested_amount_usd = -sell_amount
@@ -622,7 +674,7 @@ def calculate_stock_contribution(
             if item.current_price_usd and item.current_price_usd > 0:
                 amount_to_buy = min(item.gap_usd, remaining_budget)
                 shares_to_buy = round_decimal(amount_to_buy / item.current_price_usd, 6)
-                if shares_to_buy > 0:
+                if shares_to_buy >= FRACTIONAL_THRESHOLD:
                     buy_amount = round_decimal(shares_to_buy * item.current_price_usd, 2)
                     item.suggested_shares = shares_to_buy
                     item.suggested_amount_usd = buy_amount
@@ -650,7 +702,7 @@ def calculate_stock_contribution(
             if item.current_price_usd and item.current_price_usd > 0:
                 amount_to_buy = min(gap, remaining_budget)
                 shares_to_buy = round_decimal(amount_to_buy / item.current_price_usd, 6)
-                if shares_to_buy > 0:
+                if shares_to_buy >= FRACTIONAL_THRESHOLD:
                     buy_amount = round_decimal(shares_to_buy * item.current_price_usd, 2)
                     allocated.append((item, shares_to_buy, buy_amount))
                     remaining_budget -= buy_amount

@@ -482,7 +482,8 @@ def test_validate_type_targets_ignores_unweighted_classes(session, exchange_type
     validate_type_targets([weighted, unweighted], new_target=Decimal("0.1"))
 
 
-def test_build_funding_sources_returns_cash_and_bonds(session, exchange_type):
+def test_build_funding_sources_returns_all_investments(session, exchange_type):
+    """All investments (any class) can be funding sources."""
     from app.services.allocation import build_funding_sources
 
     portfolio_id = exchange_type.portfolio_id
@@ -499,10 +500,11 @@ def test_build_funding_sources_returns_cash_and_bonds(session, exchange_type):
 
     sources = build_funding_sources(asset_types, investments)
 
-    assert len(sources) == 2
+    assert len(sources) == 3
     assert any(s.name == "Conta Corrente" for s in sources)
     assert any(s.name == "Caixinha" for s in sources)
-    assert not any(s.name == "Stock Fund" for s in sources)
+    assert any(s.name == "Stock Fund" for s in sources)
+    assert all(s.source_type == "investment" for s in sources)
 
 
 def test_build_funding_sources_excludes_zero_value(session, exchange_type):
@@ -600,7 +602,7 @@ def test_calculate_class_rebalance_funding_selection(session, exchange_type):
 
     investments = list(session.exec(select(Investment)).all())
 
-    summary = calculate_class_rebalance([cash], investments, selected_funding_ids=[inv1.id])
+    summary = calculate_class_rebalance([cash], investments, selected_funding={inv1.id: inv1.current_value})
 
     assert summary.available_to_deploy == Decimal("5000.00")
     selected = [fs for fs in summary.funding_sources if fs.selected]
@@ -776,7 +778,7 @@ def test_calculate_class_rebalance_post_move_state(session, exchange_type):
     summary = calculate_class_rebalance(
         [cash, stocks],
         investments,
-        selected_funding_ids=[cash_inv.id],
+        selected_funding={cash_inv.id: cash_inv.current_value},
     )
 
     cash_item = next(i for i in summary.items if i.name == "Cash")
@@ -820,7 +822,7 @@ def test_calculate_class_rebalance_allocation_targets(session, exchange_type):
     summary = calculate_class_rebalance(
         [cash, stocks, bonds],
         investments,
-        selected_funding_ids=[cash_inv.id],
+        selected_funding={cash_inv.id: cash_inv.current_value},
     )
 
     assert summary.available_to_deploy == Decimal("5000.00")
@@ -891,12 +893,12 @@ def test_stocks_endpoint_validates_contribution_brl(client):
     assert response.status_code == 422
 
 
-def test_classes_endpoint_validates_funding_ids(client):
-    """The /classes endpoint returns 422 for malformed UUIDs."""
-    response = client.get("/api/allocation/rebalance/classes?funding_ids=not-a-uuid")
+def test_classes_endpoint_validates_funding_param(client):
+    """The /classes endpoint returns 422 for malformed funding param."""
+    response = client.get("/api/allocation/rebalance/classes?funding=not-a-uuid:100")
     assert response.status_code == 422
 
-    response = client.get("/api/allocation/rebalance/classes?funding_ids=12345")
+    response = client.get("/api/allocation/rebalance/classes?funding=12345:abc")
     assert response.status_code == 422
 
 
@@ -944,7 +946,7 @@ def test_allocation_scenario_a_source_class_receives_back(session, exchange_type
     summary = calculate_class_rebalance(
         [cash, stocks, bonds],
         investments,
-        selected_funding_ids=[cash_inv.id],
+        selected_funding={cash_inv.id: cash_inv.current_value},
     )
 
     assert summary.available_to_deploy == Decimal("5000.00")
@@ -1000,7 +1002,7 @@ def test_allocation_scenario_b_capped_at_gap(session, exchange_type):
     summary = calculate_class_rebalance(
         [rf, stocks],
         investments,
-        selected_funding_ids=[rf_inv.id],
+        selected_funding={rf_inv.id: rf_inv.current_value},
     )
 
     assert summary.available_to_deploy == Decimal("20000.00")
@@ -1054,7 +1056,7 @@ def test_allocation_scenario_b2_unallocated_when_gaps_filled(session, exchange_t
     summary = calculate_class_rebalance(
         [rf, stocks],
         investments,
-        selected_funding_ids=[rf_inv.id],
+        selected_funding={rf_inv.id: rf_inv.current_value},
     )
 
     assert summary.available_to_deploy == Decimal("50000.00")
@@ -1094,7 +1096,7 @@ def test_allocation_scenario_c_no_destinations(session, exchange_type):
     summary = calculate_class_rebalance(
         [rf],
         investments,
-        selected_funding_ids=[rf_inv.id],
+        selected_funding={rf_inv.id: rf_inv.current_value},
     )
 
     assert summary.available_to_deploy == Decimal("30000.00")

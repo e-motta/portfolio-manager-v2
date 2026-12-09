@@ -123,26 +123,60 @@ def security_suggestions(
     )
 
 
+def _parse_funding_amounts(value: str, field_name: str) -> dict[UUID, Decimal]:
+    """Parse funding amounts in format 'uuid:amount,uuid:amount,...'."""
+    if not value.strip():
+        return {}
+    result: dict[UUID, Decimal] = {}
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid {field_name}: '{part}' must be 'uuid:amount'.",
+            )
+        uuid_str, amount_str = part.split(":", 1)
+        try:
+            fund_id = UUID(uuid_str.strip())
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid {field_name}: '{uuid_str}' is not a valid UUID.",
+            ) from exc
+        amount = _parse_decimal(amount_str.strip(), f"{field_name} amount")
+        result[fund_id] = amount
+    return result
+
+
 @router.get("/classes")
 def class_rebalance(
     session: SessionDep,
-    funding_ids: Annotated[str, Query()] = "",
+    funding: Annotated[str, Query()] = "",
 ):
     """Get class-level rebalance summary with funding sources.
 
-    Shows current vs target allocation for each asset class, identifies
-    available funding sources from Cash and Renda Fixa positions.
-    When funding sources are selected, shows post-move state and allocation targets.
+    Shows current vs target allocation for each asset class. All assets with
+    positive value (manual investments and securities) can be funding sources.
+    When funding sources are selected with amounts, shows post-move state and
+    allocation targets.
+
+    Args:
+        funding: Comma-separated 'uuid:amount' pairs for selected funding sources.
+            Example: "uuid1:1000.00,uuid2:500.00"
     """
     asset_types = get_asset_types(session)
     investments = get_investments(session)
+    consolidated = get_consolidated_securities(session)
 
-    selected_ids = _parse_uuid_list(funding_ids, "funding_ids") or None
+    selected_funding = _parse_funding_amounts(funding, "funding") or None
 
     summary = calculate_class_rebalance(
         asset_types=asset_types,
         investments=investments,
-        selected_funding_ids=selected_ids,
+        selected_funding=selected_funding,
+        consolidated_securities=consolidated,
     )
     return json_ok(summary.model_dump())
 
@@ -152,14 +186,26 @@ def stock_contribution(
     session: SessionDep,
     mode: Annotated[SuggestionMode, Query()] = SuggestionMode.BUY_ONLY,
     contribution_brl: Annotated[str, Query()] = "0",
+    exclude_symbols: Annotated[str, Query()] = "",
 ):
-    """Get stock contribution suggestions with whole share amounts.
+    """Get stock contribution suggestions with fractional share amounts.
 
-    Distributes available funds across underweight positions.
+    Distributes available funds across underweight positions, suggesting
+    fractional shares (up to 6 decimal places). Shares below 0.001 are
+    treated as rounding noise.
+
     In buy_and_sell mode, also suggests selling overweight positions
     while respecting the net budget.
+
+    Args:
+        exclude_symbols: Comma-separated list of symbols to exclude
+            (e.g., securities used as funding sources).
     """
     contribution_brl_decimal = _parse_decimal(contribution_brl, "contribution_brl")
+
+    exclude_set: set[str] | None = None
+    if exclude_symbols.strip():
+        exclude_set = {s.strip().upper() for s in exclude_symbols.split(",") if s.strip()}
 
     consolidated = get_consolidated_securities(session)
     usd_brl_rate = fetch_usd_brl_rate()
@@ -175,5 +221,6 @@ def stock_contribution(
         contribution_usd=contribution_usd,
         usd_brl_rate=usd_brl_rate,
         mode=mode,
+        exclude_symbols=exclude_set,
     )
     return json_ok(summary.model_dump())
